@@ -490,3 +490,82 @@ test('initial empty memory injects full-record directive and empty-table state, 
     await app.opmt(summaryOnlyEvent);
     assert.equal(summaryOnlyEvent.chat.some(msg => msg.isGaigaiData || msg.isGaigaiPrompt), false);
 });
+
+test('unified card view classifies and renders all data tables and supports switching back to table view', () => {
+    const ctx = chatContext('A', [{ is_user: false, mes: 'intro' }]);
+    const env = runtime(ctx), app = env.app;
+    app.m.load();
+
+    // Populate representative rows across multiple data tables
+    app.m.s[0].ins({
+        0: '2026年05月01日',
+        1: '08:15',
+        2: '22:40',
+        3: '08:15 [旧港区] 事件一；11:30 [咖啡馆] 事件二；15:00 [档案室] 事件三；21:10 [安全屋] 事件四',
+        4: '进行中',
+    });
+    app.m.s[3].ins({
+        0: '艾莉娅',
+        1: '23岁',
+        2: '神秘商人',
+        3: '迷雾森林',
+        4: '冷静克制',
+        5: '擅长占卜',
+    });
+    app.m.s[4].ins({
+        0: '林叙',
+        1: '沈砚',
+        2: '搭档兼盟友',
+        3: '高度信任',
+    });
+    app.m.s[5].ins({
+        0: '血影门',
+        1: '刺客组织',
+        2: '以血色面具为标志的地下组织。',
+        3: '全境',
+    });
+
+    // Default mode is unified card view
+    assert.equal(app.config_obj.tableViewMode, 'card');
+
+    // Main story card: timeline split + collapsible overflow beyond 3 nodes
+    const mainHtml = app.gtb(app.m.s[0], 0);
+    assert.ok(mainHtml.includes('g-card-list'));
+    assert.ok(mainHtml.includes('g-timeline-item'));
+    assert.ok(mainHtml.includes('g-timeline-overflow'));
+    assert.ok(mainHtml.includes('08:15 → 22:40'));
+    assert.ok(mainHtml.includes('status-active'));
+    assert.ok(mainHtml.includes('g-card-toggle-btn'));
+    assert.ok(mainHtml.includes('g-view-mode-toggle'));
+
+    // Character profile card: name as title, age & role as chips, location in meta grid, personality/notes in sections
+    const profileHtml = app.gtb(app.m.s[3], 3);
+    assert.ok(profileHtml.includes('g-card-title') && profileHtml.includes('艾莉娅'));
+    assert.ok(profileHtml.includes('23岁') && profileHtml.includes('神秘商人'));
+    assert.ok(profileHtml.includes('g-card-meta-grid') && profileHtml.includes('迷雾森林'));
+    assert.ok(profileHtml.includes('冷静克制') && profileHtml.includes('擅长占卜'));
+
+    // Relationship card: A ⇄ B header
+    const relHtml = app.gtb(app.m.s[4], 4);
+    assert.ok(relHtml.includes('g-card-rel-arrow'));
+    assert.ok(relHtml.includes('林叙') && relHtml.includes('沈砚'));
+    assert.ok(relHtml.includes('搭档兼盟友') && relHtml.includes('高度信任'));
+
+    // World lore card
+    const loreHtml = app.gtb(app.m.s[5], 5);
+    assert.ok(loreHtml.includes('血影门') && loreHtml.includes('刺客组织') && loreHtml.includes('全境'));
+
+    // Custom / Scheme 4 schema classification works dynamically
+    const scheme4Schema = app.classifyCardColumns({
+        n: '角色状态',
+        c: ['#角色名', '#地点', '#年龄', '#生理', '#关系', '#待办日常'],
+    });
+    assert.equal(scheme4Schema.titleIdx, 0);
+    assert.ok(scheme4Schema.timelineIndices.has(5));
+
+    // Switching to table view renders table with one-click switch back to card view
+    app.config_obj.tableViewMode = 'table';
+    const tableHtml = app.gtb(app.m.s[0], 0);
+    assert.ok(tableHtml.includes('<table'));
+    assert.ok(tableHtml.includes('g-view-mode-toggle'));
+});

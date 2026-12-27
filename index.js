@@ -99,7 +99,9 @@
         customTables: null,            // 用户自定义表格结构（格式同 DEFAULT_TABLES）
         reverseView: false,            // ❌ 默认关闭倒序显示（最新行在上）
         reverseToc: false,             // 🆕 总结目录倒序显示开关
-        sinkHiddenRows: false          // 🆕 沉淀已隐藏行（绿色行沉底）
+        sinkHiddenRows: false,         // 🆕 沉淀已隐藏行（绿色行沉底）
+        tableViewMode: 'card',         // 🆕 数据表视图模式：'card' 卡片视图 | 'table' 表格视图
+        cardSplitTimeline: true        // 🆕 卡片视图是否按分号自动拆分为时间轴节点
     };
 
     // ==================== API配置对象 ====================
@@ -173,14 +175,22 @@
     // ----- 默认列宽配置（单位：像素） -----
     const DEFAULT_COL_WIDTHS = {
         // 0号表：主线
-        0: { '#日期': 90, '#开始时间': 80, '#完结时间': 80, '#状态': 60 },
-        // 1号表：支线 (你觉得太宽的就是这里)
-        1: { '#状态': 60, '#支线名': 100, '#开始时间': 80, '#完结时间': 80, '事件追踪': 150, '#关键NPC': 80 },
-        // 其他表默认改小
-        2: { '#时间': 100 },
-        3: { '#年龄': 40 },
-        6: { '#状态': 60, '#重要程度': 60 },
-        7: { '#约定时间': 100 },
+        0: { '#日期': 95, '#开始时间': 80, '#完结时间': 80, '事件概要': 380, '#状态': 65 },
+        // 1号表：支线
+        1: { '#状态': 65, '#支线名': 120, '#开始时间': 85, '#完结时间': 85, '事件追踪': 320, '#关键NPC': 95 },
+        // 2号表：角色状态
+        2: { '#角色名': 90, '#状态变化': 140, '#时间': 100, '#原因': 220, '#当前位置': 120 },
+        // 3号表：人物档案
+        3: { '#姓名': 90, '#年龄': 50, '#身份': 110, '#地点': 110, '#性格': 180, '#备注': 220 },
+        // 4号表：人物关系
+        4: { '#角色A': 90, '#角色B': 90, '#关系描述': 260, '#情感态度': 200 },
+        // 5号表：世界设定
+        5: { '#设定名': 120, '#类型': 90, '#详细说明': 320, '#影响范围': 140 },
+        // 6号表：物品追踪
+        6: { '#物品名称': 110, '物品描述': 260, '#当前位置': 120, '#持有者': 90, '#状态': 65, '#重要程度': 70, '#备注': 180 },
+        // 7号表：约定
+        7: { '#约定时间': 110, '约定内容': 320, '#核心角色': 110 },
+        // 8号表：记忆总结
         8: { '#表格类型': 100 }
     };
 
@@ -2003,6 +2013,8 @@
                 C.reverseView = globalConfig.reverseView !== undefined ? globalConfig.reverseView : false;
                 C.reverseToc = globalConfig.reverseToc !== undefined ? globalConfig.reverseToc : false;
                 C.sinkHiddenRows = globalConfig.sinkHiddenRows !== undefined ? globalConfig.sinkHiddenRows : false;
+                C.tableViewMode = globalConfig.tableViewMode === 'table' ? 'table' : 'card';
+                C.cardSplitTimeline = globalConfig.cardSplitTimeline !== undefined ? globalConfig.cardSplitTimeline : true;
 
                 if (globalApiConfig.summarySource !== undefined) API_CONFIG.summarySource = globalApiConfig.summarySource;
                 else API_CONFIG.summarySource = 'chat';
@@ -2641,6 +2653,119 @@
         $box.append($header);
 
         // 4. 行高调整区域
+        // 🃏 卡片视图模式开关
+        const isCardMode = C.tableViewMode !== 'table';
+        const $cardModeContainer = $('<div>', {
+            css: {
+                background: isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa',
+                padding: '12px',
+                borderRadius: '8px',
+                border: isDark ? '1px solid rgba(255,255,255,0.1)' : '1px solid #eee',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between'
+            }
+        });
+        const $cardModeLabel = $('<div>', {
+            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">🃏 卡片视图</span><br><span style="font-size:10px; color:#999;">以全宽卡片与时间线展示所有数据表</span>',
+            css: { flex: 1 }
+        });
+        const $cardModeToggle = $('<label>', {
+            css: { position: 'relative', display: 'inline-block', width: '44px', height: '24px', cursor: 'pointer' }
+        });
+        const $cardModeCheckbox = $('<input>', {
+            type: 'checkbox',
+            checked: isCardMode,
+            css: { display: 'none' }
+        });
+        const $cardModeSlider = $('<span>', {
+            css: {
+                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                backgroundColor: isCardMode ? '#4caf50' : (isDark ? '#555' : '#ccc'),
+                borderRadius: '24px', transition: 'background-color 0.3s', cursor: 'pointer'
+            }
+        });
+        const $cardModeKnob = $('<span>', {
+            css: {
+                position: 'absolute', height: '18px', width: '18px',
+                left: isCardMode ? '23px' : '3px', bottom: '3px',
+                backgroundColor: 'white', borderRadius: '50%', transition: 'left 0.3s',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+            }
+        });
+        $cardModeSlider.append($cardModeKnob);
+        $cardModeToggle.append($cardModeCheckbox, $cardModeSlider);
+        $cardModeContainer.append($cardModeLabel, $cardModeToggle);
+        $box.append($cardModeContainer);
+
+        $cardModeCheckbox.on('change', function () {
+            const checked = $(this).is(':checked');
+            C.tableViewMode = checked ? 'card' : 'table';
+            $cardModeSlider.css('backgroundColor', checked ? '#4caf50' : (isDark ? '#555' : '#ccc'));
+            $cardModeKnob.css('left', checked ? '23px' : '3px');
+            try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
+            if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
+            m.save();
+            shw();
+        });
+
+        // 📜 卡片时间轴分段开关
+        const isTimelineSplit = C.cardSplitTimeline !== false;
+        const $timelineContainer = $('<div>', {
+            css: {
+                background: isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa',
+                padding: '12px',
+                borderRadius: '8px',
+                border: isDark ? '1px solid rgba(255,255,255,0.1)' : '1px solid #eee',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between'
+            }
+        });
+        const $timelineLabel = $('<div>', {
+            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">📜 时间轴分段</span><br><span style="font-size:10px; color:#999;">按分号自动拆分为时间线节点</span>',
+            css: { flex: 1 }
+        });
+        const $timelineToggle = $('<label>', {
+            css: { position: 'relative', display: 'inline-block', width: '44px', height: '24px', cursor: 'pointer' }
+        });
+        const $timelineCheckbox = $('<input>', {
+            type: 'checkbox',
+            checked: isTimelineSplit,
+            css: { display: 'none' }
+        });
+        const $timelineSlider = $('<span>', {
+            css: {
+                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                backgroundColor: isTimelineSplit ? '#4caf50' : (isDark ? '#555' : '#ccc'),
+                borderRadius: '24px', transition: 'background-color 0.3s', cursor: 'pointer'
+            }
+        });
+        const $timelineKnob = $('<span>', {
+            css: {
+                position: 'absolute', height: '18px', width: '18px',
+                left: isTimelineSplit ? '23px' : '3px', bottom: '3px',
+                backgroundColor: 'white', borderRadius: '50%', transition: 'left 0.3s',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+            }
+        });
+        $timelineSlider.append($timelineKnob);
+        $timelineToggle.append($timelineCheckbox, $timelineSlider);
+        $timelineContainer.append($timelineLabel, $timelineToggle);
+        $box.append($timelineContainer);
+
+        $timelineCheckbox.on('change', function () {
+            const checked = $(this).is(':checked');
+            C.cardSplitTimeline = checked;
+            $timelineSlider.css('backgroundColor', checked ? '#4caf50' : (isDark ? '#555' : '#ccc'));
+            $timelineKnob.css('left', checked ? '23px' : '3px');
+            try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
+            if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
+            m.save();
+            shw();
+        });
+
+        // 4. 行高调整区域（表格视图生效）
         const $sliderContainer = $('<div>', {
             css: {
                 background: isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa',
@@ -4767,6 +4892,108 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             opacity: 1 !important;
         }
 
+        /* 🃏 统一卡片视图主题适配（浅色/深色毛玻璃） */
+        .g-card-toolbar {
+            background: ${bg_toolbar_glass} !important;
+            border-bottom: 1px solid ${color_border} !important;
+        }
+        .g-card-tool-btn {
+            background: ${bg_button_glass} !important;
+            border-color: ${color_border} !important;
+            color: ${color_text} !important;
+        }
+        .g-card-tool-btn:hover {
+            background: ${bg_button_hover} !important;
+        }
+        .g-card-tool-btn.is-active {
+            background: ${bg_header_glass} !important;
+            border-color: ${UI.c} !important;
+        }
+        .g-card-list {
+            background: ${bg_table_wrap} !important;
+        }
+        .g-card {
+            background: ${isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.72)'} !important;
+            border-color: ${color_border} !important;
+        }
+        .g-card.g-selected {
+            outline: 2px solid ${UI.c} !important;
+            background: ${selectionBg} !important;
+        }
+        .g-card.g-summarized {
+            background: ${isDark ? 'rgba(40, 167, 69, 0.14)' : 'rgba(40, 167, 69, 0.09)'} !important;
+            border-color: ${isDark ? 'rgba(81, 207, 102, 0.35)' : 'rgba(40, 167, 69, 0.3)'} !important;
+        }
+        .g-card-hd {
+            background: ${isDark ? `rgba(${rgbStr}, 0.16)` : `rgba(${rgbStr}, 0.18)`} !important;
+            border-bottom-color: ${color_border} !important;
+        }
+        #gai-main-pop .g-card-title {
+            font-size: calc(var(--g-fs, 12px) + 1.5px) !important;
+        }
+        #gai-main-pop .g-card-field-label,
+        #gai-main-pop .g-card-ft-meta,
+        #gai-main-pop .g-card-count,
+        #gai-main-pop .g-card-index {
+            font-size: max(11px, calc(var(--g-fs, 12px) - 1px)) !important;
+        }
+        .g-card-time-pill,
+        .g-card-chip {
+            background: ${isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)'} !important;
+            border-color: ${color_border} !important;
+        }
+        .g-card-meta-item {
+            background: ${isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.025)'} !important;
+            border-color: ${isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)'} !important;
+        }
+        .g-card-action-btn,
+        .g-card .g-btn-op {
+            background: ${bg_button_glass} !important;
+            border-color: ${color_border} !important;
+            color: ${color_text} !important;
+        }
+        .g-card-action-btn:hover,
+        .g-card .g-btn-op:hover {
+            background: ${bg_button_hover} !important;
+        }
+        .g-timeline {
+            border-left-color: ${isDark ? `rgba(${rgbStr}, 0.55)` : `rgba(${rgbStr}, 0.65)`} !important;
+        }
+        .g-timeline-item::before {
+            background: ${UI.c} !important;
+            box-shadow: 0 0 0 2px ${isDark ? 'rgba(30, 30, 30, 0.9)' : 'rgba(255, 255, 255, 0.9)'} !important;
+        }
+        .g-timeline-loc {
+            background: ${isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.06)'} !important;
+        }
+        .g-card-ft {
+            border-top-color: ${color_border} !important;
+        }
+        .g-card-toggle-btn {
+            color: ${isDark ? '#8ab4f8' : '#2563eb'} !important;
+        }
+        ${isDark ? `
+            .g-card-sum-badge {
+                color: #69db7c !important;
+            }
+            .g-card-status.status-active {
+                color: #a5b4fc !important;
+                background: rgba(99, 102, 241, 0.22) !important;
+            }
+            .g-card-status.status-done {
+                color: #6ee7b7 !important;
+                background: rgba(16, 185, 129, 0.2) !important;
+            }
+            .g-card-status.status-warn {
+                color: #fcd34d !important;
+                background: rgba(245, 158, 11, 0.22) !important;
+            }
+            .g-card-status.status-danger {
+                color: #fda4af !important;
+                background: rgba(244, 63, 94, 0.22) !important;
+            }
+        ` : ''}
+
         .g-hd { background: ${bg_header_glass} !important; opacity: 0.98; border-bottom: 1px solid ${color_border} !important; padding: 0 16px !important; height: 50px !important; display: flex !important; align-items: center !important; justify-content: space-between !important; flex-shrink: 0 !important; border-radius: 12px 12px 0 0 !important; backdrop-filter: blur(12px) saturate(140%) !important; -webkit-backdrop-filter: blur(12px) saturate(140%) !important; }
 
         .g-tl-header {
@@ -5658,13 +5885,87 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
 
                 updateCurrentSnapshot();
 
-                // ✅ 修复：限定范围，只更新当前表格(g-tbc data-i=ti)里面的那个格子
-                $(`.g-tbc[data-i="${ti}"] .g-e[data-r="${ri}"][data-c="${ci}"]`).text(newValue);
+                // ✅ 修复：限定范围，只更新当前表格(g-tbc data-i=ti)里面的那个格子；卡片模式下整表刷新以同步时间轴与折叠统计
+                if (C.tableViewMode !== 'table' && ti !== m.s.length - 1) {
+                    refreshTable(ti);
+                } else {
+                    $(`.g-tbc[data-i="${ti}"] .g-e[data-r="${ri}"][data-c="${ci}"]`).text(newValue);
+                }
                 $o.remove();
             });
             $('#cancel-edit').on('click', () => $o.remove());
             $o.on('keydown', e => { if (e.key === 'Escape') $o.remove(); });
         }, 100);
+    }
+
+    function showCardRowEditor(ti, ri) {
+        const sh = m.get(ti);
+        if (!sh || !sh.r[ri]) return;
+        const rw = sh.r[ri];
+        const schema = classifyCardColumns(sh);
+        const longSet = new Set(schema.bodyIndices);
+
+        const fieldsHtml = sh.c.map((rawCol, ci) => {
+            const cleanName = cleanColName(rawCol);
+            const isOverwrite = String(rawCol || '').trim().startsWith('#');
+            const val = rw[ci] || '';
+            const isLong = longSet.has(ci) || String(val).length > 48 || String(val).includes('\n');
+            const modeHint = isOverwrite ? '覆盖' : '追加';
+            const inputHtml = isLong
+                ? `<textarea class="g-card-editor-input" data-ci="${ci}" rows="${Math.min(10, Math.max(5, Math.ceil(String(val).length / 48)))}" spellcheck="false">${esc(val)}</textarea>`
+                : `<input type="text" class="g-card-editor-input" data-ci="${ci}" value="${esc(val)}" autocomplete="off" spellcheck="false" />`;
+
+            return `
+                <div class="g-card-editor-field${isLong ? ' is-full' : ''}">
+                    <label>
+                        <span>${esc(cleanName)}</span>
+                        <span style="opacity:0.55; font-weight:normal; font-size:10px;">${modeHint}</span>
+                    </label>
+                    ${inputHtml}
+                </div>`;
+        }).join('');
+
+        const h = `
+            <div class="g-p" style="display:flex; flex-direction:column; height:100%;">
+                <p style="color:${UI.tc}; opacity:0.8; font-size:11px; margin:0 0 10px 0;">
+                    表格：<strong>${esc(sh.n)}</strong> | 第 <strong>${ri + 1}</strong> 条记录
+                </p>
+                <div class="g-card-editor-grid">${fieldsHtml}</div>
+                <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:auto; padding-top:8px;">
+                    <button id="cancel-card-edit" style="padding:7px 16px; background:#6c757d; color:#fff; border:none; border-radius:6px; cursor:pointer;">取消</button>
+                    <button id="save-card-edit" style="padding:7px 18px; background:${UI.c}; color:${UI.tc}; border:none; border-radius:6px; cursor:pointer; font-weight:600;">💾 保存修改</button>
+                </div>
+            </div>`;
+
+        $('#gai-edit-pop').remove();
+        const $o = $('<div>', { id: 'gai-edit-pop', class: 'g-ov', css: { 'z-index': '10000000' } });
+        const $p = $('<div>', { class: 'g-w', css: { width: '680px', maxWidth: '94vw', height: 'auto', maxHeight: '86vh' } });
+        const $hd = $('<div>', { class: 'g-hd', html: `<h3 style="color:${UI.tc};">✏️ 编辑记录 · ${esc(sh.n)} #${ri + 1}</h3>` });
+        const $x = $('<button>', { class: 'g-x', text: '×', css: { background: 'none', border: 'none', color: UI.tc, cursor: 'pointer', fontSize: '22px' } }).on('click', () => $o.remove());
+        const $bd = $('<div>', { class: 'g-bd', html: h });
+        $hd.append($x); $p.append($hd, $bd); $o.append($p); $('body').append($o);
+
+        setTimeout(() => {
+            $o.find('.g-card-editor-input').on('keydown keyup input', e => e.stopPropagation());
+            $o.find('.g-card-editor-input').first().focus();
+            $('#save-card-edit').on('click', function () {
+                if (sh && sh.r[ri]) {
+                    $o.find('.g-card-editor-input').each(function () {
+                        const ci = parseInt($(this).data('ci'));
+                        sh.r[ri][ci] = $(this).val();
+                    });
+                }
+                lastManualEditTime = Date.now();
+                m.save(true, true);
+                updateCurrentSnapshot();
+                refreshTable(ti);
+                updateTabCount(ti);
+                $o.remove();
+            });
+            $('#cancel-card-edit').on('click', () => $o.remove());
+            $o.on('click', e => { if (e.target === $o[0]) $o.remove(); });
+            $o.on('keydown', e => { if (e.key === 'Escape') $o.remove(); });
+        }, 50);
     }
 
     /**
@@ -5945,17 +6246,379 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         </div>`;
     }
 
+    function cleanColName(col) {
+        return String(col || '').replace(/^#/, '').trim();
+    }
+
+    function classifyCardColumns(sheet) {
+        const cols = Array.isArray(sheet?.c) ? sheet.c : [];
+        const names = cols.map(cleanColName);
+        const used = new Set();
+
+        // 1. 人物关系对（角色A ⇄ 角色B）
+        const relA = names.findIndex(n => n === '角色A');
+        const relB = names.findIndex(n => n === '角色B');
+        const relationPair = (relA !== -1 && relB !== -1) ? [relA, relB] : null;
+        if (relationPair) {
+            used.add(relA);
+            used.add(relB);
+        }
+
+        // 2. 卡片主标题列
+        let titleIdx = -1;
+        if (!relationPair) {
+            titleIdx = names.findIndex(n => /^(支线名|角色名|姓名|设定名|物品名称|标题|名称|主题|事件名)$/.test(n));
+            if (titleIdx === -1) titleIdx = names.findIndex(n => /^(日期|约定时间|时间)$/.test(n));
+            if (titleIdx === -1) titleIdx = names.findIndex(n => n !== '状态');
+            if (titleIdx === -1 && cols.length > 0) titleIdx = 0;
+            if (titleIdx !== -1) used.add(titleIdx);
+        }
+
+        // 3. 状态胶囊列
+        let statusIdx = names.findIndex((n, i) => !used.has(i) && /^(状态|状态变化)$/.test(n));
+        if (statusIdx !== -1) used.add(statusIdx);
+
+        // 4. 起止时间组合
+        const startIdx = names.findIndex((n, i) => !used.has(i) && n === '开始时间');
+        const endIdx = names.findIndex((n, i) => !used.has(i) && n === '完结时间');
+        const hasTimeSpan = startIdx !== -1 && endIdx !== -1;
+        if (hasTimeSpan) {
+            used.add(startIdx);
+            used.add(endIdx);
+        }
+
+        // 5. 标题栏副标签（最多2个简短元数据）
+        const subTagIndices = [];
+        names.forEach((n, i) => {
+            if (used.has(i) || subTagIndices.length >= 2) return;
+            if (/^(类型|年龄|身份|关键NPC|核心角色|重要程度|时间)$/.test(n)) {
+                subTagIndices.push(i);
+                used.add(i);
+            }
+        });
+
+        // 6. 剩余列按长文本/短属性分流
+        const metaIndices = [];
+        const bodyIndices = [];
+        const timelineIndices = new Set();
+
+        cols.forEach((rawCol, i) => {
+            if (used.has(i)) return;
+            const n = names[i];
+            const isAppendCol = !String(rawCol || '').trim().startsWith('#');
+            const isTimelineName = /^(事件概要|事件追踪|待办日常|待办事项|剧情进展|事件记录)$/.test(n);
+            const isBodyName = isTimelineName || /^(详细说明|物品描述|约定内容|关系描述|情感态度|性格|备注|原因|描述|说明|详情|内容)$/.test(n);
+
+            if (isBodyName || isAppendCol) {
+                bodyIndices.push(i);
+                if (isTimelineName) timelineIndices.add(i);
+            } else {
+                metaIndices.push(i);
+            }
+        });
+
+        return {
+            names,
+            relationPair,
+            titleIdx,
+            statusIdx,
+            startIdx: hasTimeSpan ? startIdx : -1,
+            endIdx: hasTimeSpan ? endIdx : -1,
+            subTagIndices,
+            metaIndices,
+            bodyIndices,
+            timelineIndices
+        };
+    }
+
+    function getStatusToneClass(val) {
+        const text = String(val || '').trim();
+        if (!text) return '';
+        if (/(进行中|探索中|活跃|连载|追踪中)/.test(text)) return ' status-active';
+        if (/(已完成|完成|已获得|完好|已恢复|康复|正常|稳定|精力充沛)/.test(text)) return ' status-done';
+        if (/(暂停|待定|休眠|挂起|疲惫|轻伤|睡眠不足|饥饿)/.test(text)) return ' status-warn';
+        if (/(失败|死亡|毁坏|丢失|失踪|囚禁|重伤|残废|决裂|背叛|失忆)/.test(text)) return ' status-danger';
+        return '';
+    }
+
+    function splitTimelineSegments(text) {
+        return String(text || '')
+            .split(/[；;]\s*|\n+/)
+            .map(seg => seg.trim())
+            .filter(Boolean);
+    }
+
+    function formatTimelineSegmentHtml(seg) {
+        const match = seg.match(/^((?:\d{4}年\d{1,2}月\d{1,2}日[·\s]*)?(?:[早午晚深凌傍上下][晨间午夜晨昏]?\(?)?\d{1,2}:\d{2}(?:\)?(?:-\d{1,2}:\d{2}\)?)?)?|〔\d+〕)\s*(\[[^\]]+\]|【[^】]+】)?\s*([\s\S]*)$/);
+        if (match && match[1]) {
+            const timePart = `<span class="g-timeline-time">${esc(match[1])}</span>`;
+            const locPart = match[2] ? `<span class="g-timeline-loc">${esc(match[2])}</span>` : '';
+            const restPart = esc(match[3] || '');
+            return `${timePart}${locPart}${restPart}`;
+        }
+        return esc(seg);
+    }
+
+    function getSortedRowIndices(s, ti) {
+        let indices = Array.from({ length: s.r.length }, (_, i) => i);
+        if (C.sinkHiddenRows) {
+            let visible = indices.filter(ri => !isSummarized(ti, ri));
+            let hidden = indices.filter(ri => isSummarized(ti, ri));
+            if (C.reverseView) {
+                visible.reverse();
+                hidden.reverse();
+            }
+            indices = [...visible, ...hidden];
+        } else if (C.reverseView) {
+            indices.reverse();
+        }
+        return indices;
+    }
+
+    const expandedCardKeys = new Set();
+
+    function renderCardUI(s, ti) {
+        const v = ti === 0 ? '' : 'display:none;';
+        const hasData = s.r.length > 0;
+        const schema = classifyCardColumns(s);
+        const splitTimeline = C.cardSplitTimeline !== false;
+
+        let hasAnyTimeline = false;
+        let hasAnyCollapsible = false;
+
+        let cardsHtml = '';
+        if (!hasData) {
+            cardsHtml = `
+                <div class="g-card-empty">
+                    <i class="fa-regular fa-folder-open" style="font-size:32px; opacity:0.5;"></i>
+                    <div>暂无数据</div>
+                    <div style="font-size:11px; opacity:0.75;">可点击上方「新增」或等待 AI 自动记录</div>
+                </div>`;
+        } else {
+            const indices = getSortedRowIndices(s, ti);
+            const autoExpandAll = indices.length <= 2;
+
+            indices.forEach((ri) => {
+                const rw = s.r[ri] || {};
+                const summarized = isSummarized(ti, ri);
+                const summarizedClass = summarized ? ' g-summarized' : '';
+                const cardKey = `${ti}:${ri}`;
+
+                // 1. 头部标题
+                let titleHtml = '';
+                if (schema.relationPair) {
+                    const [aIdx, bIdx] = schema.relationPair;
+                    const aVal = rw[aIdx] || '未命名';
+                    const bVal = rw[bIdx] || '未命名';
+                    titleHtml = `<span class="g-card-title g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${aIdx}" title="双击编辑">${esc(aVal)}</span><span class="g-card-rel-arrow">⇄</span><span class="g-card-title g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${bIdx}" title="双击编辑">${esc(bVal)}</span>`;
+                } else if (schema.titleIdx !== -1) {
+                    const tVal = rw[schema.titleIdx] || `第 ${ri + 1} 条`;
+                    titleHtml = `<span class="g-card-title g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${schema.titleIdx}" title="双击编辑">${esc(tVal)}</span>`;
+                } else {
+                    titleHtml = `<span class="g-card-title">第 ${ri + 1} 条</span>`;
+                }
+
+                // 2. 起止时间胶囊
+                let timeHtml = '';
+                if (schema.startIdx !== -1 && schema.endIdx !== -1) {
+                    const st = String(rw[schema.startIdx] || '').trim();
+                    const ed = String(rw[schema.endIdx] || '').trim();
+                    if (st || ed) {
+                        const rangeText = st && ed ? `${st} → ${ed}` : (st ? `${st} → 进行中` : `→ ${ed}`);
+                        timeHtml = `<span class="g-card-time-pill" title="开始时间 / 完结时间">${esc(rangeText)}</span>`;
+                    }
+                }
+
+                // 3. 头部副标签
+                let subTagsHtml = '';
+                schema.subTagIndices.forEach(ci => {
+                    const val = String(rw[ci] || '').trim();
+                    if (!val) return;
+                    const label = schema.names[ci];
+                    const showLabel = /^(关键NPC|核心角色)$/.test(label);
+                    subTagsHtml += `<span class="g-card-chip g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${ci}" title="${esc(label)}（双击编辑）">${showLabel ? esc(label) + ': ' : ''}${esc(val)}</span>`;
+                });
+
+                const sumBadgeHtml = summarized ? '<span class="g-card-sum-badge">已总结</span>' : '';
+
+                // 4. 状态胶囊
+                let statusHtml = '';
+                if (schema.statusIdx !== -1) {
+                    const stVal = String(rw[schema.statusIdx] || '').trim();
+                    if (stVal) {
+                        const tone = getStatusToneClass(stVal);
+                        statusHtml = `<span class="g-card-status${tone} g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${schema.statusIdx}" title="${esc(schema.names[schema.statusIdx])}（双击编辑）">${esc(stVal)}</span>`;
+                    }
+                }
+
+                // 5. 元数据属性网格
+                const metaItems = [];
+                schema.metaIndices.forEach(ci => {
+                    const val = String(rw[ci] || '').trim();
+                    if (!val) return;
+                    const isWide = val.length > 34 || val.includes('\n');
+                    metaItems.push(`
+                        <div class="g-card-meta-item${isWide ? ' is-wide' : ''} g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${ci}" title="双击编辑「${esc(schema.names[ci])}」">
+                            <span class="g-card-field-label">${esc(schema.names[ci])}</span>
+                            <span class="g-card-field-val">${esc(val)}</span>
+                        </div>`);
+                });
+                const metaGridHtml = metaItems.length > 0 ? `<div class="g-card-meta-grid">${metaItems.join('')}</div>` : '';
+
+                // 6. 长文本 / 时间线区块
+                let sectionsHtml = '';
+                let cardCollapsible = false;
+                let totalNodes = 0;
+                let totalChars = 0;
+                const populatedBodies = schema.bodyIndices.filter(ci => String(rw[ci] || '').trim().length > 0);
+                const showBodyLabel = populatedBodies.length > 1 || metaItems.length > 0 || !schema.timelineIndices.has(populatedBodies[0]);
+
+                populatedBodies.forEach(ci => {
+                    const val = String(rw[ci] || '').trim();
+                    totalChars += val.length;
+                    const colLabel = schema.names[ci];
+                    const canTimeline = schema.timelineIndices.has(ci) && /[；;\n]/.test(val);
+                    const segments = canTimeline ? splitTimelineSegments(val) : [];
+                    if (segments.length > 1) hasAnyTimeline = true;
+
+                    const labelHtml = showBodyLabel
+                        ? `<div class="g-card-field-label">${esc(colLabel)}</div>`
+                        : '';
+
+                    if (splitTimeline && segments.length > 1) {
+                        totalNodes += segments.length;
+                        if (segments.length > 3) cardCollapsible = true;
+                        const nodesHtml = segments.map((seg, idx) => {
+                            const overflowClass = idx >= 3 ? ' g-timeline-overflow' : '';
+                            return `<div class="g-timeline-item${overflowClass}">${formatTimelineSegmentHtml(seg)}</div>`;
+                        }).join('');
+                        sectionsHtml += `
+                            <div class="g-card-section g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${ci}" title="双击编辑「${esc(colLabel)}」">
+                                ${labelHtml}
+                                <div class="g-timeline">${nodesHtml}</div>
+                            </div>`;
+                    } else {
+                        const isLongText = val.length > 220 || val.split('\n').length > 4;
+                        if (isLongText) cardCollapsible = true;
+                        sectionsHtml += `
+                            <div class="g-card-section g-card-field" data-ti="${ti}" data-r="${ri}" data-c="${ci}" title="双击编辑「${esc(colLabel)}」">
+                                ${labelHtml}
+                                <div class="g-card-text-block${isLongText ? ' is-clampable' : ''}">${esc(val)}</div>
+                            </div>`;
+                    }
+                });
+
+                if (cardCollapsible) hasAnyCollapsible = true;
+                const isExpanded = autoExpandAll || expandedCardKeys.has(cardKey);
+                const collapsedClass = (cardCollapsible && !isExpanded) ? ' g-card-collapsed' : '';
+
+                // 7. 空行兜底提示
+                const hasAnyContent = Object.values(rw).some(val => String(val || '').trim().length > 0);
+                const emptyRowHtml = (!hasAnyContent && !metaGridHtml && !sectionsHtml)
+                    ? `<div class="g-card-empty-hint g-card-edit-btn" data-ti="${ti}" data-r="${ri}">（空记录，点击此处填写内容）</div>`
+                    : '';
+
+                // 8. 折叠底栏
+                let footerHtml = '';
+                if (cardCollapsible) {
+                    const metaText = totalNodes > 1
+                        ? `共 ${totalNodes} 个节点 · ${totalChars} 字`
+                        : `共 ${totalChars} 字`;
+                    const toggleText = isExpanded ? '收起 ▲' : '展开全部 ▼';
+                    footerHtml = `
+                        <div class="g-card-ft">
+                            <span class="g-card-ft-meta">${metaText}</span>
+                            <button type="button" class="g-card-toggle-btn" data-ti="${ti}" data-r="${ri}">${toggleText}</button>
+                        </div>`;
+                }
+
+                const bodyContent = metaGridHtml + sectionsHtml + emptyRowHtml + footerHtml;
+
+                cardsHtml += `
+                    <div class="g-row g-card${summarizedClass}${collapsedClass}" data-r="${ri}" data-ti="${ti}">
+                        <div class="g-card-hd">
+                            <div class="g-card-hd-left">
+                                <input type="checkbox" class="g-row-select" data-r="${ri}">
+                                <span class="g-card-index">#${ri + 1}</span>
+                                ${titleHtml}
+                                ${timeHtml}
+                                ${subTagsHtml}
+                                ${sumBadgeHtml}
+                            </div>
+                            <div class="g-card-hd-right">
+                                ${statusHtml}
+                                <button type="button" class="g-card-action-btn g-card-edit-btn" data-ti="${ti}" data-r="${ri}" title="编辑整条记录">
+                                    <i class="fa-solid fa-pen"></i> 编辑
+                                </button>
+                                <button type="button" class="g-btn-op up" data-ti="${ti}" data-r="${ri}" title="上移">↑</button>
+                                <button type="button" class="g-btn-op down" data-ti="${ti}" data-r="${ri}" title="下移">↓</button>
+                            </div>
+                        </div>
+                        ${bodyContent ? `<div class="g-card-bd">${bodyContent}</div>` : ''}
+                    </div>`;
+            });
+        }
+
+        const timelineBtnHtml = hasAnyTimeline
+            ? `<button type="button" class="g-card-tool-btn g-card-timeline-toggle${splitTimeline ? ' is-active' : ''}" data-ti="${ti}" title="按分号自动拆分为垂直时间线">
+                    <i class="fa-solid fa-timeline"></i> 时间轴: ${splitTimeline ? '开' : '关'}
+               </button>`
+            : '';
+
+        const collapseBtnsHtml = hasAnyCollapsible
+            ? `<button type="button" class="g-card-tool-btn g-card-expand-all" data-ti="${ti}" title="展开当前表全部卡片">全展开</button>
+               <button type="button" class="g-card-tool-btn g-card-collapse-all" data-ti="${ti}" title="收起当前表超长卡片">全收起</button>`
+            : '';
+
+        return `
+            <div class="g-tbc g-tbc-cards" data-i="${ti}" style="${v}">
+                <div class="g-card-toolbar">
+                    <div class="g-card-toolbar-left">
+                        <label class="g-card-select-all-wrap" title="批量显示/隐藏/全选">
+                            <input type="checkbox" class="g-select-all" data-ti="${ti}">
+                            <span>批量/全选</span>
+                        </label>
+                        <span class="g-card-count">共 ${s.r.length} 条</span>
+                    </div>
+                    <div class="g-card-toolbar-right">
+                        ${timelineBtnHtml}
+                        ${collapseBtnsHtml}
+                        <button type="button" class="g-card-tool-btn g-view-mode-toggle" data-ti="${ti}" title="切换为传统表格视图">
+                            <i class="fa-solid fa-table"></i> ⇄ 表格
+                        </button>
+                    </div>
+                </div>
+                <div class="g-card-list">${cardsHtml}</div>
+            </div>`;
+    }
+
     function gtb(s, ti) {
         // 判断：如果是最后一个表（总结表），使用笔记本视图
         if (ti === m.s.length - 1) {
             return renderBookUI(s, ti);
         }
 
+        // 默认所有数据表使用统一卡片视图，可一键切回传统表格视图
+        if (C.tableViewMode !== 'table') {
+            return renderCardUI(s, ti);
+        }
+
         // 其他表格使用原来的表格视图
         const v = ti === 0 ? '' : 'display:none;';
         const hasData = s.r.length > 0; // ✅ Check if table has rows
 
-        let h = `<div class="g-tbc" data-i="${ti}" style="${v}"><div class="g-tbl-wrap"><table>`;
+        let h = `<div class="g-tbc" data-i="${ti}" style="${v}">`;
+        h += `<div class="g-card-toolbar g-table-subbar">
+            <div class="g-card-toolbar-left">
+                <span class="g-card-count">表格视图 · 共 ${s.r.length} 行（双击单元格可大框编辑）</span>
+            </div>
+            <div class="g-card-toolbar-right">
+                <button type="button" class="g-card-tool-btn g-view-mode-toggle" data-ti="${ti}" title="切回统一卡片视图">
+                    <i class="fa-solid fa-layer-group"></i> ⇄ 卡片视图
+                </button>
+            </div>
+        </div>`;
+        h += '<div class="g-tbl-wrap"><table>';
 
         // 表头 (保留列宽拖拽)
         h += '<thead class="g-sticky"><tr>';
@@ -6105,20 +6768,119 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             const $activeTable = $(`.g-tbc[data-i="${activeIndex}"]`);
 
             if (!searchTerm) {
-                // 如果搜索框为空，显示所有行
-                $activeTable.find('.g-row').show();
+                // 如果搜索框为空，显示所有行并恢复各自折叠状态
+                $activeTable.find('.g-row').show().each(function () {
+                    const $row = $(this);
+                    if ($row.hasClass('g-card') && $row.find('.g-card-toggle-btn').length > 0) {
+                        const key = `${$row.data('ti')}:${$row.data('r')}`;
+                        const expanded = expandedCardKeys.has(key);
+                        $row.toggleClass('g-card-collapsed', !expanded);
+                        $row.find('.g-card-toggle-btn').text(expanded ? '收起 ▲' : '展开全部 ▼');
+                    }
+                });
                 return;
             }
 
-            // 遍历所有行进行过滤
+            // 遍历所有行进行过滤（命中卡片时自动展开便于定位）
             $activeTable.find('.g-row').each(function () {
-                const rowText = $(this).text().toLowerCase();
+                const $row = $(this);
+                const rowText = $row.text().toLowerCase();
                 if (rowText.includes(searchTerm)) {
-                    $(this).show();
+                    $row.show();
+                    if ($row.hasClass('g-card') && $row.hasClass('g-card-collapsed')) {
+                        $row.removeClass('g-card-collapsed');
+                        $row.find('.g-card-toggle-btn').text('收起 ▲');
+                    }
                 } else {
-                    $(this).hide();
+                    $row.hide();
                 }
             });
+        });
+
+        // =========================================================
+        // 🃏 统一卡片视图交互（展开/收起、编辑、时间轴开关、视图切换）
+        // =========================================================
+        $('#gai-main-pop').off('click', '.g-card-toggle-btn').on('click', '.g-card-toggle-btn', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const ti = parseInt($(this).data('ti'));
+            const ri = parseInt($(this).data('r'));
+            const key = `${ti}:${ri}`;
+            const $card = $(this).closest('.g-card');
+            const nowCollapsed = !$card.hasClass('g-card-collapsed');
+
+            if (nowCollapsed) {
+                expandedCardKeys.delete(key);
+                $card.addClass('g-card-collapsed');
+                $(this).text('展开全部 ▼');
+            } else {
+                expandedCardKeys.add(key);
+                $card.removeClass('g-card-collapsed');
+                $(this).text('收起 ▲');
+            }
+        });
+
+        $('#gai-main-pop').off('click', '.g-card-expand-all').on('click', '.g-card-expand-all', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const ti = parseInt($(this).data('ti'));
+            $(`.g-tbc[data-i="${ti}"] .g-card`).each(function () {
+                const ri = parseInt($(this).data('r'));
+                expandedCardKeys.add(`${ti}:${ri}`);
+                $(this).removeClass('g-card-collapsed');
+                $(this).find('.g-card-toggle-btn').text('收起 ▲');
+            });
+        });
+
+        $('#gai-main-pop').off('click', '.g-card-collapse-all').on('click', '.g-card-collapse-all', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const ti = parseInt($(this).data('ti'));
+            $(`.g-tbc[data-i="${ti}"] .g-card`).each(function () {
+                if ($(this).find('.g-card-toggle-btn').length === 0) return;
+                const ri = parseInt($(this).data('r'));
+                expandedCardKeys.delete(`${ti}:${ri}`);
+                $(this).addClass('g-card-collapsed');
+                $(this).find('.g-card-toggle-btn').text('展开全部 ▼');
+            });
+        });
+
+        $('#gai-main-pop').off('click', '.g-card-timeline-toggle').on('click', '.g-card-timeline-toggle', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const ti = parseInt($(this).data('ti'));
+            C.cardSplitTimeline = C.cardSplitTimeline === false;
+            try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
+            if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
+            refreshTable(ti);
+        });
+
+        $('#gai-main-pop').off('click', '.g-view-mode-toggle').on('click', '.g-view-mode-toggle', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            C.tableViewMode = C.tableViewMode === 'table' ? 'card' : 'table';
+            try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
+            if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
+            shw();
+        });
+
+        $('#gai-main-pop').off('click', '.g-card-edit-btn').on('click', '.g-card-edit-btn', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const ti = parseInt($(this).data('ti'));
+            const ri = parseInt($(this).data('r'));
+            showCardRowEditor(ti, ri);
+        });
+
+        $('#gai-main-pop').off('dblclick', '.g-card-field').on('dblclick', '.g-card-field', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const ti = parseInt($(this).data('ti'));
+            const ri = parseInt($(this).data('r'));
+            const ci = parseInt($(this).data('c'));
+            const sh = m.get(ti);
+            if (!sh || !sh.r[ri]) return;
+            showBigEditor(ti, ri, ci, sh.r[ri][ci] || '');
         });
 
         // =========================================================
@@ -6718,6 +7480,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             // 如果点的是拖拽条，也不要触发选中
             if ($(e.target).hasClass('g-row-resizer')) return;
             if ($(e.target).is('input[type="checkbox"]') || $(e.target).closest('.g-col-num').length > 0) return;
+            if ($(e.target).closest('.g-card-action-btn, .g-card-toggle-btn, .g-btn-op, .g-card-empty-hint').length > 0) return;
 
             const $row = $(this);
 
@@ -14775,6 +15538,8 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         isHistoryTokenCurrent,
         syncMemoryHistory,
         opmt,
+        gtb,
+        classifyCardColumns,
         v: V,
         m: m,
         shw: shw,
