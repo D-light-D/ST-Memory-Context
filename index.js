@@ -144,6 +144,16 @@
     // ----- Memory标签识别正则 -----
     const MEMORY_TAG_REGEX = /<(Memory|GaigaiMemory|memory|tableEdit|gaigaimemory|tableedit)>([\s\S]*?)<\/\1>/gi;
 
+    // ----- 初始空表全量记录临时指令（仅在所有记忆表与总结均为空时临时追加） -----
+    const EMPTY_TABLE_FULL_RECORD_DIRECTIVE = `
+
+【⚠️ 最高优先级临时指令：当前表格为空，必须全量记录】
+当前所有记忆表格中尚无任何历史记录（状态：(当前暂无数据)）。
+本次填写 <Memory> 时，**暂时覆盖“仅增量更新 / 只记录本次对话”的限制**：
+1. 🛑 严禁只记录当前这一轮回复的新进展。
+2. ✅ 你必须将**发送给你的全部对话内容中的所有有效剧情与信息**（包括此前已发生的全部事件经过、时间、地点、人物、关系、状态变化、关键物品、世界设定及约定），连同本轮新生成的剧情，按照上方表格规则**完整、无遗漏地全部录入表格**。
+3. 本次建表完成后，后续回合再恢复仅记录新增变化。`;
+
     // ----- 表格结构定义（默认9个表格，支持动态扩展） -----
     // ==================== 默认表格定义（出厂设置模板） ====================
     // 最后一个表永远是"总结表"，前面的都是"数据表"
@@ -3794,6 +3804,25 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             if (phoneSignal.allowPrompt === false) {
                 strPrompt = '';
             }
+        }
+
+        // D. 初始空表检测：当开启实时填表且所有数据表与总结均为空时，
+        //    显式告知“(当前暂无数据)”并追加临时全量记录指令，防止 AI 只记当前一轮而漏掉前面已发送的对话内容
+        const hasAnyDataTableRow = m.s.slice(0, -1).some(sheet => sheet && Array.isArray(sheet.r) && sheet.r.length > 0);
+        const hasAnySummaryRow = Boolean(m.sm.has()) || (API_CONFIG.lastSummaryIndex || 0) > 0;
+        const isInitialEmptyMemory = !phoneSignal && Boolean(strPrompt) && !hasAnyDataTableRow && !hasAnySummaryRow;
+
+        if (isInitialEmptyMemory) {
+            if (tableMessages.length === 0) {
+                tableMessages.push({
+                    role: 'system',
+                    name: 'SYSTEM (当前表格状态)',
+                    content: '【当前表格状态参考】\n(当前暂无数据)',
+                    isGaigaiData: true
+                });
+            }
+            strPrompt += EMPTY_TABLE_FULL_RECORD_DIRECTIVE;
+            console.log('📝 [初始空表] 已注入空表状态提示与全量记录临时指令');
         }
 
         // ============================================================
@@ -14745,6 +14774,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         memoryTablesAt,
         isHistoryTokenCurrent,
         syncMemoryHistory,
+        opmt,
         v: V,
         m: m,
         shw: shw,

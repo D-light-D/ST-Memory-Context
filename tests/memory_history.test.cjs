@@ -379,3 +379,114 @@ test('late historical edits keep later append operations in source-floor order',
     app.syncMemoryHistory();
     assert.equal(app.m.s[0].r[0][3], 'initial；historical');
 });
+
+test('initial empty memory injects full-record directive and empty-table state, then stops once populated', async () => {
+    const ctx = chatContext('A', [
+        { is_user: false, mes: 'scene setup in world' },
+        { is_user: true, mes: 'hello there' },
+    ]);
+    const env = runtime(ctx), app = env.app;
+    app.m.load();
+    app.PromptManager = {
+        get: key => {
+            if (key === 'tablePrompt') return 'BASE_TABLE_RULES';
+            if (key === 'tablePromptPos') return 'system';
+            if (key === 'tablePromptPosType') return 'system_end';
+            if (key === 'tablePromptDepth') return 0;
+            return '';
+        },
+        resolveVariables: text => text,
+    };
+
+    // 1. Brand new chat: empty tables + empty summary -> inject empty state + full-record directive
+    const firstTurnEvent = {
+        chat: [
+            { role: 'system', content: '[Start a new Chat]' },
+            { role: 'assistant', content: 'scene setup in world' },
+            { role: 'user', content: 'hello there' },
+        ],
+    };
+    await app.opmt(firstTurnEvent);
+    const promptMsg1 = firstTurnEvent.chat.find(msg => msg.isGaigaiPrompt);
+    const emptyTableMsg1 = firstTurnEvent.chat.find(msg => msg.isGaigaiData && msg.content.includes('(当前暂无数据)'));
+    assert.ok(emptyTableMsg1, 'should inject explicit empty-table status');
+    assert.ok(promptMsg1, 'should inject table prompt');
+    assert.ok(promptMsg1.content.includes('发送给你的全部对话内容中的所有有效剧情与信息'));
+    assert.equal(promptMsg1.content.includes('开场白'), false, 'must not mention 开场白');
+    assert.equal(promptMsg1.content.includes('首条信息'), false, 'must not mention 首条信息');
+
+    // 2. Anchor mode ({{MEMORY_TABLE}} + {{MEMORY_PROMPT}}) also receives both
+    const anchorEvent = {
+        chat: [
+            { role: 'system', content: '{{MEMORY_TABLE}}' },
+            { role: 'assistant', content: 'scene setup in world' },
+            { role: 'user', content: 'hello there' },
+            { role: 'system', content: '{{MEMORY_PROMPT}}' },
+        ],
+    };
+    await app.opmt(anchorEvent);
+    assert.ok(anchorEvent.chat.some(msg => msg.isGaigaiData && msg.content.includes('(当前暂无数据)')));
+    assert.ok(anchorEvent.chat.some(msg => msg.isGaigaiPrompt && msg.content.includes('暂时覆盖“仅增量更新 / 只记录本次对话”的限制')));
+
+    // 3. Regenerating the 1st AI reply still sees empty state and injects full-record directive
+    ctx.chat.push(instruction('insertRow(0, {"0":"2026年01月01日","1":"08:00","3":"first turn"})'));
+    app.syncMemoryHistory();
+    assert.equal(app.m.s[0].r.length, 1);
+    const regenEvent = {
+        chat: [
+            { role: 'system', content: '[Start a new Chat]' },
+            { role: 'assistant', content: 'scene setup in world' },
+            { role: 'user', content: 'hello there' },
+        ],
+    };
+    await app.opmt(regenEvent);
+    assert.ok(regenEvent.chat.some(msg => msg.isGaigaiPrompt && msg.content.includes('当前表格为空，必须全量记录')));
+
+    // 4. Turn 2 after turn 1 wrote memory -> no empty-table placeholder, no temporary directive
+    ctx.chat.push({ is_user: true, mes: 'second message' });
+    const secondTurnEvent = {
+        chat: [
+            { role: 'system', content: '[Start a new Chat]' },
+            { role: 'assistant', content: 'scene setup in world' },
+            { role: 'user', content: 'hello there' },
+            { role: 'assistant', content: 'first reply' },
+            { role: 'user', content: 'second message' },
+        ],
+    };
+    await app.opmt(secondTurnEvent);
+    const promptMsg2 = secondTurnEvent.chat.find(msg => msg.isGaigaiPrompt);
+    assert.ok(promptMsg2);
+    assert.equal(promptMsg2.content.includes('当前表格为空，必须全量记录'), false);
+    assert.equal(secondTurnEvent.chat.some(msg => msg.content.includes('(当前暂无数据)')), false);
+
+    // 5. After summarizing and clearing tables mid-chat -> must NOT re-trigger full-record directive
+    app.m.sm.save('earlier plot summary', '0-4');
+    app.config.lastSummaryIndex = 4;
+    app.m.s[0].clear();
+    const postSummaryEvent = {
+        chat: [
+            { role: 'system', content: '[Start a new Chat]' },
+            { role: 'user', content: 'continue story' },
+        ],
+    };
+    await app.opmt(postSummaryEvent);
+    const promptMsg3 = postSummaryEvent.chat.find(msg => msg.isGaigaiPrompt);
+    assert.ok(promptMsg3);
+    assert.equal(promptMsg3.content.includes('当前表格为空，必须全量记录'), false);
+    assert.equal(postSummaryEvent.chat.some(msg => msg.content.includes('(当前暂无数据)')), false);
+
+    // 6. Disabled realtime table filling ("只总结，不填表") stays clean even on brand-new chat
+    const cleanCtx = chatContext('B', [{ is_user: false, mes: 'intro' }, { is_user: true, mes: 'hi' }]);
+    env.select(cleanCtx);
+    app.m.load();
+    app.config_obj.enabled = false;
+    const summaryOnlyEvent = {
+        chat: [
+            { role: 'system', content: '[Start a new Chat]' },
+            { role: 'assistant', content: 'intro' },
+            { role: 'user', content: 'hi' },
+        ],
+    };
+    await app.opmt(summaryOnlyEvent);
+    assert.equal(summaryOnlyEvent.chat.some(msg => msg.isGaigaiData || msg.isGaigaiPrompt), false);
+});
