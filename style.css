@@ -2834,3 +2834,604 @@ th.g-col-ops {
         grid-template-columns: 1fr !important;
     }
 }
+
+
+/* ========================================================================
+   🎬 导演便签 (Director Note) - 折叠快捷条 & 管理弹窗样式
+   ======================================================================== */
+
+/* ----- 1. 输入框上方折叠条 ----- */
+.gg-dir-bar {
+    width: 100%;
+    margin: 0 0 6px 0;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.32));
+    background: var(--SmartThemeBlurTintColor, rgba(24, 26, 32, 0.72));
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    backdrop-filter: blur(10px) saturate(130%);
+    -webkit-backdrop-filter: blur(10px) saturate(130%);
+    box-sizing: border-box;
+    overflow: hidden;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.gg-dir-bar.is-active {
+    border-color: rgba(245, 158, 11, 0.65);
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.22);
+}
+
+.gg-dir-bar-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    min-height: 30px;
+    user-select: none;
+}
+
+.gg-dir-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+    cursor: pointer;
+}
+
+.gg-dir-icon {
+    opacity: 0.9;
+    font-size: 13px;
+    flex-shrink: 0;
+}
+
+.gg-dir-title {
+    font-weight: 600;
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.gg-dir-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px !important;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    line-height: 1.4;
+}
+
+.gg-dir-badge.is-empty,
+.gg-dir-badge.is-disabled {
+    background: rgba(148, 163, 184, 0.22);
+    color: inherit;
+    opacity: 0.78;
+}
+
+.gg-dir-badge.is-paused {
+    background: rgba(148, 163, 184, 0.28);
+    color: inherit;
+    opacity: 0.85;
+}
+
+.gg-dir-badge.is-once {
+    background: rgba(245, 158, 11, 0.22);
+    color: #f59e0b !important;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.gg-dir-badge.is-armed {
+    background: rgba(16, 185, 129, 0.2);
+    color: #10b981 !important;
+    border: 1px solid rgba(16, 185, 129, 0.42);
+}
+
+.gg-dir-badge.is-persistent {
+    background: rgba(59, 130, 246, 0.22);
+    color: #60a5fa !important;
+    border: 1px solid rgba(59, 130, 246, 0.45);
+}
+
+.gg-dir-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.72;
+    font-size: 11.5px;
+}
+
+.gg-dir-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* 极简开关 */
+.gg-dir-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+    margin: 0;
+}
+
+.gg-dir-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.gg-dir-switch-track {
+    width: 30px;
+    height: 16px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.4);
+    position: relative;
+    transition: background 0.2s ease;
+    display: inline-block;
+}
+
+.gg-dir-switch-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.2s ease;
+}
+
+.gg-dir-switch input:checked + .gg-dir-switch-track {
+    background: #f59e0b;
+}
+
+.gg-dir-switch input:checked + .gg-dir-switch-track::after {
+    transform: translateX(14px);
+}
+
+.gg-dir-icon-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    opacity: 0.8;
+    transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.gg-dir-icon-btn:hover {
+    background: rgba(148, 163, 184, 0.2);
+    opacity: 1;
+}
+
+/* 展开内容区 */
+.gg-dir-bar-bd {
+    padding: 6px 10px 8px 10px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.2));
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.gg-dir-bar-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.gg-dir-ctrl-spacer {
+    flex: 1;
+}
+
+.gg-dir-mode-group {
+    display: inline-flex;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(0, 0, 0, 0.12);
+}
+
+.gg-dir-mode-btn {
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0.78;
+    transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.gg-dir-mode-btn:hover {
+    opacity: 1;
+    background: rgba(148, 163, 184, 0.18);
+}
+
+.gg-dir-mode-btn.is-selected {
+    opacity: 1;
+    background: rgba(245, 158, 11, 0.26);
+}
+
+.gg-dir-mode-btn[data-mode="persistent"].is-selected {
+    background: rgba(59, 130, 246, 0.28);
+}
+
+.gg-dir-wi-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
+    margin: 0;
+    opacity: 0.9;
+}
+
+.gg-dir-wi-toggle input {
+    margin: 0;
+    cursor: pointer;
+}
+
+.gg-dir-textarea {
+    width: 100%;
+    min-height: 48px;
+    max-height: 180px;
+    resize: vertical;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(148, 163, 184, 0.35));
+    background: rgba(0, 0, 0, 0.16);
+    color: inherit;
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.5;
+    box-sizing: border-box;
+    outline: none;
+}
+
+.gg-dir-textarea:focus {
+    border-color: rgba(245, 158, 11, 0.7);
+}
+
+.gg-dir-textarea.is-large {
+    min-height: 92px;
+}
+
+.gg-dir-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.gg-dir-chip {
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(148, 163, 184, 0.12);
+    color: inherit;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+    line-height: 1.45;
+}
+
+.gg-dir-chip:hover {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.5);
+}
+
+.gg-dir-mini-btn {
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(148, 163, 184, 0.12);
+    color: inherit;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: background 0.15s ease;
+}
+
+.gg-dir-mini-btn:hover {
+    background: rgba(148, 163, 184, 0.25);
+}
+
+.gg-dir-mini-btn.is-danger:hover {
+    background: rgba(239, 68, 68, 0.22);
+    border-color: rgba(239, 68, 68, 0.5);
+}
+
+/* ----- 2. 插件管理弹窗内部样式 ----- */
+.gg-dir-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    overflow-y: auto;
+    padding: 2px 4px 16px 2px;
+    box-sizing: border-box;
+}
+
+.gg-dir-card {
+    background: rgba(255, 255, 255, 0.24);
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.gg-dir-modal .gg-dir-textarea,
+.gg-dir-modal .gg-dir-input,
+.gg-dir-modal .gg-dir-select {
+    background: rgba(255, 255, 255, 0.35);
+    border: 1px solid rgba(128, 128, 128, 0.32);
+    border-radius: 6px;
+    padding: 6px 9px;
+    box-sizing: border-box;
+}
+
+.gg-dir-modal .gg-dir-mode-group {
+    background: rgba(128, 128, 128, 0.1);
+}
+
+.gg-dir-card-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.gg-dir-card-title {
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.gg-dir-inline-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+    margin: 0;
+}
+
+.gg-dir-inline-check.is-full {
+    grid-column: 1 / -1;
+}
+
+.gg-dir-modal-mode-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.gg-dir-tip-inline {
+    opacity: 0.78;
+    font-size: 11.5px !important;
+}
+
+.gg-dir-btn-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.gg-dir-btn {
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    background: rgba(255, 255, 255, 0.35);
+    border-radius: 7px;
+    padding: 5px 12px;
+    cursor: pointer;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.15s ease;
+}
+
+.gg-dir-btn:hover {
+    background: rgba(255, 255, 255, 0.55);
+}
+
+.gg-dir-setting-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+}
+
+.gg-dir-form-row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.gg-dir-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 180px;
+}
+
+.gg-dir-field.gg-dir-field-sm {
+    flex: 0 0 130px;
+    min-width: 110px;
+}
+
+.gg-dir-field-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.gg-dir-field label {
+    font-weight: 600;
+    opacity: 0.88;
+}
+
+.gg-dir-macro-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: rgba(59, 130, 246, 0.1);
+    border: 1px dashed rgba(59, 130, 246, 0.35);
+}
+
+.gg-dir-chips-manage {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.gg-dir-chip-manage-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(128, 128, 128, 0.14);
+    border: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.gg-dir-chip-del {
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    padding: 0 2px;
+    font-weight: 700;
+    opacity: 0.7;
+}
+
+.gg-dir-chip-del:hover {
+    opacity: 1;
+}
+
+.gg-dir-chip-add-row {
+    display: flex;
+    gap: 8px;
+}
+
+.gg-dir-chip-add-row .gg-dir-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.gg-dir-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.gg-dir-history-item {
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.gg-dir-history-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.gg-dir-history-tag {
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px !important;
+}
+
+.gg-dir-history-tag.is-once {
+    background: rgba(245, 158, 11, 0.2);
+}
+
+.gg-dir-history-tag.is-persistent {
+    background: rgba(59, 130, 246, 0.2);
+}
+
+.gg-dir-history-time {
+    opacity: 0.68;
+    font-size: 11px !important;
+}
+
+.gg-dir-history-ops {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 5px;
+}
+
+.gg-dir-history-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.5;
+    opacity: 0.92;
+}
+
+.gg-dir-empty-box {
+    padding: 12px;
+    text-align: center;
+    opacity: 0.68;
+    border: 1px dashed rgba(128, 128, 128, 0.3);
+    border-radius: 7px;
+}
+
+@media (max-width: 600px) {
+    .gg-dir-setting-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .gg-dir-bar-hd {
+        padding: 5px 8px;
+    }
+
+    .gg-dir-bar-bd {
+        padding: 6px 8px 8px 8px;
+    }
+
+    .gg-dir-field.gg-dir-field-sm {
+        flex: 1 1 120px;
+    }
+}

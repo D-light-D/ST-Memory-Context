@@ -101,7 +101,17 @@
         reverseToc: false,             // 🆕 总结目录倒序显示开关
         sinkHiddenRows: false,         // 🆕 沉淀已隐藏行（绿色行沉底）
         tableViewMode: 'card',         // 🆕 数据表视图模式：'card' 卡片视图 | 'table' 表格视图
-        cardSplitTimeline: true        // 🆕 卡片视图是否按分号自动拆分为时间轴节点
+        cardSplitTimeline: true,       // 🆕 卡片视图是否按分号自动拆分为时间轴节点
+        // ==================== 🎬 导演便签配置 ====================
+        directorEnabled: true,         // ✅ 启用导演便签功能
+        directorShowBar: true,         // ✅ 在聊天输入框上方显示快捷折叠条
+        directorBarCollapsed: true,    // 📁 快捷折叠条默认折叠状态
+        directorScanWorldInfo: true,   // 🟢 允许触发世界书绿灯关键词 (scan: true)
+        directorPositionMode: 'before_last_user', // 'before_last_user' | 'after_last_user' | 'custom'
+        directorDepth: 1,              // 自定义注入深度
+        directorRole: 'system',        // 'system' | 'user'
+        directorTemplate: '【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）',
+        directorChips: ['推进剧情', '制造冲突', '放慢节奏，细腻描写', '制造反转', '切换场景', '勿抢{{user}}的台词和行动']
     };
 
     // ==================== API配置对象 ====================
@@ -272,6 +282,7 @@
         }
         for (const session of sessions) {
             try { window.Gaigai?.VM?.deleteBook?.(`summary_book_${session}`); } catch (e) { }
+            try { window.Gaigai?.Director?.cleanupSession?.(session); } catch (e) { }
         }
         if (sessions.size) console.log(`🧹 [Memory] 已清理已删除聊天「${name}」的 ${sessions.size} 份本地记录`);
     }
@@ -1643,6 +1654,7 @@
                 structure: this.s.map(sh => ({ n: sh.n, c: sh.c })), // ✅ 新增：保存当前表结构（表名和列名）
                 structureBound: this.structureBound, // ✅ 保存结构绑定状态
                 wiConfig: this.wiConfig, // ✅ 保存世界书自定义配置
+                director: window.Gaigai.Director ? window.Gaigai.Director.exportState() : undefined, // 🎬 保存本会话导演便签状态
                 summarized: summarizedRows,
                 history: memoryHistory.export(),
                 colWidths: userColWidths,
@@ -2015,6 +2027,16 @@
                 C.sinkHiddenRows = globalConfig.sinkHiddenRows !== undefined ? globalConfig.sinkHiddenRows : false;
                 C.tableViewMode = globalConfig.tableViewMode === 'table' ? 'table' : 'card';
                 C.cardSplitTimeline = globalConfig.cardSplitTimeline !== undefined ? globalConfig.cardSplitTimeline : true;
+                // 🎬 导演便签全局配置
+                if (globalConfig.directorEnabled !== undefined) C.directorEnabled = globalConfig.directorEnabled;
+                if (globalConfig.directorShowBar !== undefined) C.directorShowBar = globalConfig.directorShowBar;
+                if (globalConfig.directorBarCollapsed !== undefined) C.directorBarCollapsed = globalConfig.directorBarCollapsed;
+                if (globalConfig.directorScanWorldInfo !== undefined) C.directorScanWorldInfo = globalConfig.directorScanWorldInfo;
+                if (globalConfig.directorPositionMode !== undefined) C.directorPositionMode = globalConfig.directorPositionMode;
+                if (globalConfig.directorDepth !== undefined) C.directorDepth = globalConfig.directorDepth;
+                if (globalConfig.directorRole !== undefined) C.directorRole = globalConfig.directorRole;
+                if (globalConfig.directorTemplate !== undefined) C.directorTemplate = globalConfig.directorTemplate;
+                if (Array.isArray(globalConfig.directorChips)) C.directorChips = globalConfig.directorChips;
 
                 if (globalApiConfig.summarySource !== undefined) API_CONFIG.summarySource = globalApiConfig.summarySource;
                 else API_CONFIG.summarySource = 'chat';
@@ -2066,6 +2088,9 @@
             }
 
             attachMemoryHistory(finalData);
+            if (window.Gaigai.Director && typeof window.Gaigai.Director.loadState === 'function') {
+                window.Gaigai.Director.loadState(finalData ? finalData.director : null, id);
+            }
             // Loading a branch must write its reconciled journal, never the parent's latest state.
             if (memoryHistory && !isChatSwitching) this.save(true, true);
         }
@@ -3797,7 +3822,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         if (window.isSummarizing) {
             // 如果正在执行总结/追溯任务，我们要把 System/Preset 里的变量全部"擦除"
             // 防止酒馆把 {{MEMORY_PROMPT}} 展开成表格发送给 AI，造成双重数据
-            const varsToRemove = ['{{MEMORY}}', '{{MEMORY_SUMMARY}}', '{{MEMORY_TABLE}}', '{{MEMORY_PROMPT}}'];
+            const varsToRemove = ['{{MEMORY}}', '{{MEMORY_SUMMARY}}', '{{MEMORY_TABLE}}', '{{MEMORY_PROMPT}}', '{{DIRECTOR_NOTE}}'];
 
             if (ev.chat && Array.isArray(ev.chat)) {
                 ev.chat.forEach(msg => {
@@ -3816,6 +3841,16 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                     if (modified) {
                         setPrimaryTextToMessage(msg, c);
                     }
+                });
+            }
+
+            if (window.Gaigai.Director && typeof window.Gaigai.Director.handlePromptInjection === 'function') {
+                window.Gaigai.Director.handlePromptInjection(ev, {
+                    getPrimaryTextFromMessage,
+                    setPrimaryTextToMessage,
+                    cloneSplitMessage,
+                    isAnchorMessageAllowed,
+                    phoneSignal
                 });
             }
 
@@ -4398,6 +4433,17 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             console.log(`📥 [数据注入] ${op.type} | ${op.strategy} | 消息数: ${op.messages.length}`);
         });
 
+        // 🎬 导演便签宏锚点处理、去重与兜底注入
+        if (window.Gaigai.Director && typeof window.Gaigai.Director.handlePromptInjection === 'function') {
+            window.Gaigai.Director.handlePromptInjection(ev, {
+                getPrimaryTextFromMessage,
+                setPrimaryTextToMessage,
+                cloneSplitMessage,
+                isAnchorMessageAllowed,
+                phoneSignal
+            });
+        }
+
         // ✅ E. 兜底日志：如果没有任何注入
         if (insertionOps.length === 0) {
             console.log(`⚠️ [数据注入] 无数据需要注入 (Summary/Table/Prompt 均为空或已处理)`);
@@ -4411,8 +4457,8 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             const lastMessageIndex = ev.chat.length - 1;
 
             ev.chat.forEach((msg, idx) => { // <-- ✨ 增加 idx 参数
-                // 跳过插件自己注入的提示词、数据
-                if (msg.isGaigaiPrompt || msg.isGaigaiData || msg.isPhoneMessage) return;
+                // 跳过插件自己注入的提示词、数据、导演便签
+                if (msg.isGaigaiPrompt || msg.isGaigaiData || msg.isGaigaiDirector || msg.isPhoneMessage) return;
 
                 // ✨✨✨ 核心修复：遇到 System (系统) 消息直接跳过，绝对不清洗！✨✨✨
                 if (msg.role === 'system') return;
@@ -4435,7 +4481,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         // ============================================================
         // 6. 最后一道防线：清洗残留的变量名（防止泄漏给 AI）
         // ============================================================
-        const varsToClean = ['{{MEMORY}}', '{{MEMORY_SUMMARY}}', '{{MEMORY_TABLE}}', '{{MEMORY_PROMPT}}'];
+        const varsToClean = ['{{MEMORY}}', '{{MEMORY_SUMMARY}}', '{{MEMORY_TABLE}}', '{{MEMORY_PROMPT}}', '{{DIRECTOR_NOTE}}'];
         if (ev.chat && Array.isArray(ev.chat)) {
             ev.chat.forEach(msg => {
                 let c = getPrimaryTextFromMessage(msg);
@@ -4951,6 +4997,31 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             background: ${bg_button_glass} !important;
             border-color: ${color_border} !important;
             color: ${color_text} !important;
+        }
+        .gg-dir-card {
+            background: ${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.36)'} !important;
+            border-color: ${color_border} !important;
+        }
+        .gg-dir-modal .gg-dir-textarea,
+        .gg-dir-modal .gg-dir-input,
+        .gg-dir-modal .gg-dir-select {
+            background: ${isDark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(255, 255, 255, 0.6)'} !important;
+            border-color: ${color_border} !important;
+            color: ${color_text} !important;
+        }
+        .gg-dir-modal .gg-dir-btn,
+        .gg-dir-modal .gg-dir-mini-btn {
+            background: ${bg_button_glass} !important;
+            border-color: ${color_border} !important;
+            color: ${color_text} !important;
+        }
+        .gg-dir-modal .gg-dir-btn:hover,
+        .gg-dir-modal .gg-dir-mini-btn:hover {
+            background: ${bg_button_hover} !important;
+        }
+        .gg-dir-history-item {
+            background: ${isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(255, 255, 255, 0.32)'} !important;
+            border-color: ${color_border} !important;
         }
         .g-card-action-btn:hover,
         .g-card .g-btn-op:hover {
@@ -5769,6 +5840,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
 
         $('#gaigai-theme').remove();
         $('<style id="gaigai-theme">').text(style).appendTo('head');
+        window.Gaigai.Director?.refreshUI?.();
     }
 
     function applyNavSwitchStabilizer($overlay) {
@@ -6025,6 +6097,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             <button id="gai-btn-theme" title="设置外观"><i class="fa-solid fa-palette"></i> 主题</button>
             <button id="gai-btn-back" title="追溯历史剧情填表"><i class="fa-solid fa-bolt"></i> 追溯</button>
             <button id="gai-btn-sum" title="AI智能总结"><i class="fa-solid fa-pen-to-square"></i> 总结</button>
+            <button id="gai-btn-director" title="导演便签（剧情指导）"><i class="fa-solid fa-clapperboard"></i> 导演</button>
             <button id="gai-btn-toggle" title="切换选中行的已总结状态"><i class="fa-solid fa-ghost"></i> 显/隐</button>
             <button id="gai-btn-config" title="插件设置"><i class="fa-solid fa-gear"></i> 配置</button>
          </div>
@@ -8406,6 +8479,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
 
         $('#gai-btn-theme').off('click').on('click', () => navTo('主题设置', shtm));
         $('#gai-btn-back').off('click').on('click', () => navTo('⚡ 剧情追溯填表', () => window.Gaigai.BackfillManager.showUI()));
+        $('#gai-btn-director').off('click').on('click', () => navTo('🎬 导演便签', () => window.Gaigai.Director?.showModal(true)));
         $('#gai-btn-config').off('click').on('click', () => navTo('配置', shcf));
 
         // ✨✨✨ 修改：移除显隐操作的成功弹窗，只刷新表格 ✨✨✨
@@ -13915,6 +13989,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         clearTimeout(saveChatDebounceTimer);
         saveChatDebounceTimer = null;
         window.Gaigai.WI?.resetState();
+        window.Gaigai.Director?.resetForChatSwitch?.();
         memoryHistory = null;
         snapshotHistory = {};
         processedMessageSignatures = {};
@@ -13925,6 +14000,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             await loadConfig();
             if (revision !== chatSwitchRevision || session !== m.gid()) return;
             m.load();
+            window.Gaigai.Director?.mountQuickBar?.();
             window.Gaigai.foldOffset = 0;
             window.Gaigai.lastRequestData = null;
             lastManualEditTime = 0;
@@ -14730,6 +14806,8 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             console.log(`✅ [入口开关] 配置已保存，masterSwitch = ${C.masterSwitch}`);
 
             $('#gaigai-top-btn').toggleClass('gg-enabled', C.masterSwitch);
+            window.Gaigai.Director?.syncExtensionPrompt?.();
+            window.Gaigai.Director?.refreshUI?.();
 
             if (navigator.vibrate) navigator.vibrate(50);
 
@@ -14972,7 +15050,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                         : (Array.isArray(bodyObj.contents) ? bodyObj.contents : null));
 
                                 const phoneSignal = extractPhoneSignal(requestChat);
-                                const hasMemoryVars = /\{\{MEMORY(?:_SUMMARY|_TABLE|_PROMPT)?\}\}|\{\{MEMORY_TABLE_.+?\}\}/.test(args[1].body);
+                                const hasMemoryVars = /\{\{MEMORY(?:_SUMMARY|_TABLE|_PROMPT)?\}\}|\{\{MEMORY_TABLE_.+?\}\}|\{\{DIRECTOR_NOTE\}\}/.test(args[1].body);
                                 const hasGaigaiInjectedMarkers = /"isGaigaiData"\s*:\s*true|"isGaigaiPrompt"\s*:\s*true/.test(args[1].body);
                                 if ((phoneSignal || hasMemoryVars) && !hasGaigaiInjectedMarkers && Array.isArray(requestChat)) {
                                     const key = Array.isArray(bodyObj.messages)
@@ -15110,7 +15188,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                 try {
                                     // 兜底修复：若事件链路未生效，直接在请求体层执行一次 opmt 注入
                                     if (args[1] && typeof args[1].body === 'string') {
-                                        const hasMemoryVars = /\{\{MEMORY(?:_SUMMARY|_TABLE|_PROMPT)?\}\}|\{\{MEMORY_TABLE_.+?\}\}/.test(args[1].body);
+                                        const hasMemoryVars = /\{\{MEMORY(?:_SUMMARY|_TABLE|_PROMPT)?\}\}|\{\{MEMORY_TABLE_.+?\}\}|\{\{DIRECTOR_NOTE\}\}/.test(args[1].body);
                                         const hasGaigaiInjectedMarkers = /"isGaigaiData"\s*:\s*true|"isGaigaiPrompt"\s*:\s*true|"isGaigaiVector"\s*:\s*true/.test(args[1].body);
 
                                         if (!hasGaigaiInjectedMarkers) {
@@ -15283,6 +15361,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         }
 
         setTimeout(hideMemoryTags, 1000);
+        window.Gaigai.Director?.init?.();
         console.log('✅ 记忆表格 v' + V + ' 已就绪');
 
         // ✨ 3秒冷却期后解除初始化冷却，允许自动任务触发
@@ -15410,18 +15489,31 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                                                     console.error(`📍 尝试加载的 URL: ${vectorManagerUrl}`);
                                                                 }
 
-                                                                // 📱 加载手机插件适配模块
-                                                                const phoneAdapterUrl = `${EXTENSION_PATH}/phone-adapter.js`;
-                                                                $.getScript(phoneAdapterUrl)
+                                                                // 🎬 加载导演便签模块 + 📱 手机插件适配模块
+                                                                const loadPhoneAdapterAndInit = function () {
+                                                                    const phoneAdapterUrl = `${EXTENSION_PATH}/phone-adapter.js`;
+                                                                    $.getScript(phoneAdapterUrl)
+                                                                        .done(function () {
+                                                                            console.log('✅ [Loader] phone-adapter.js 加载成功');
+                                                                            // 所有依赖加载完后，再启动主初始化流程
+                                                                            setTimeout(tryInit, 500);
+                                                                        })
+                                                                        .fail(function () {
+                                                                            console.warn('⚠️ [Loader] phone-adapter.js 加载失败（可选模块，继续初始化）');
+                                                                            // 即使加载失败，也继续初始化
+                                                                            setTimeout(tryInit, 500);
+                                                                        });
+                                                                };
+
+                                                                const directorManagerUrl = `${EXTENSION_PATH}/director_manager.js`;
+                                                                $.getScript(directorManagerUrl)
                                                                     .done(function () {
-                                                                        console.log('✅ [Loader] phone-adapter.js 加载成功');
-                                                                        // 所有依赖加载完后，再启动主初始化流程
-                                                                        setTimeout(tryInit, 500);
+                                                                        console.log('✅ [Loader] director_manager.js 加载成功');
+                                                                        loadPhoneAdapterAndInit();
                                                                     })
                                                                     .fail(function () {
-                                                                        console.warn('⚠️ [Loader] phone-adapter.js 加载失败（可选模块，继续初始化）');
-                                                                        // 即使加载失败，也继续初始化
-                                                                        setTimeout(tryInit, 500);
+                                                                        console.warn('⚠️ [Loader] director_manager.js 加载失败（可选模块，继续初始化）');
+                                                                        loadPhoneAdapterAndInit();
                                                                     });
                                                             })
                                                             .fail(function (jqxhr, settings, exception) {
