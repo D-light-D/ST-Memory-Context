@@ -2913,12 +2913,6 @@ th.g-col-ops {
     opacity: 0.78;
 }
 
-.gg-dir-badge.is-paused {
-    background: rgba(148, 163, 184, 0.28);
-    color: inherit;
-    opacity: 0.85;
-}
-
 .gg-dir-badge.is-once {
     background: rgba(245, 158, 11, 0.22);
     color: #f59e0b !important;
@@ -2952,53 +2946,6 @@ th.g-col-ops {
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
-}
-
-/* 极简开关 */
-.gg-dir-switch {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    cursor: pointer;
-    margin: 0;
-}
-
-.gg-dir-switch input {
-    position: absolute;
-    opacity: 0;
-    width: 0;
-    height: 0;
-}
-
-.gg-dir-switch-track {
-    width: 30px;
-    height: 16px;
-    border-radius: 999px;
-    background: rgba(148, 163, 184, 0.4);
-    position: relative;
-    transition: background 0.2s ease;
-    display: inline-block;
-}
-
-.gg-dir-switch-track::after {
-    content: "";
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: #ffffff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    transition: transform 0.2s ease;
-}
-
-.gg-dir-switch input:checked + .gg-dir-switch-track {
-    background: #f59e0b;
-}
-
-.gg-dir-switch input:checked + .gg-dir-switch-track::after {
-    transform: translateX(14px);
 }
 
 .gg-dir-icon-btn {
@@ -3079,22 +3026,6 @@ th.g-col-ops {
     background: rgba(59, 130, 246, 0.28);
 }
 
-.gg-dir-wi-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11.5px;
-    cursor: pointer;
-    user-select: none;
-    margin: 0;
-    opacity: 0.9;
-}
-
-.gg-dir-wi-toggle input {
-    margin: 0;
-    cursor: pointer;
-}
-
 .gg-dir-textarea {
     width: 100%;
     min-height: 48px;
@@ -3136,6 +3067,10 @@ th.g-col-ops {
     cursor: pointer;
     transition: background 0.15s ease, border-color 0.15s ease;
     line-height: 1.45;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .gg-dir-chip:hover {
@@ -3313,45 +3248,6 @@ th.g-col-ops {
     border-radius: 7px;
     background: rgba(59, 130, 246, 0.1);
     border: 1px dashed rgba(59, 130, 246, 0.35);
-}
-
-.gg-dir-chips-manage {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-
-.gg-dir-chip-manage-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    background: rgba(128, 128, 128, 0.14);
-    border: 1px solid rgba(128, 128, 128, 0.25);
-}
-
-.gg-dir-chip-del {
-    border: none;
-    background: transparent;
-    cursor: pointer;
-    padding: 0 2px;
-    font-weight: 700;
-    opacity: 0.7;
-}
-
-.gg-dir-chip-del:hover {
-    opacity: 1;
-}
-
-.gg-dir-chip-add-row {
-    display: flex;
-    gap: 8px;
-}
-
-.gg-dir-chip-add-row .gg-dir-input {
-    flex: 1;
-    min-width: 0;
 }
 
 .gg-dir-history-list {

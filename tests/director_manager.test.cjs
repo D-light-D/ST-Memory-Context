@@ -95,37 +95,69 @@ function createChatContext(chatId = 'ChatA', chat = [], avatar = 'alice.png') {
     return ctx;
 }
 
-test('setExtensionPrompt syncs World Info green-light scan, depth, role, and clears cleanly', () => {
+test('setExtensionPrompt always enables World Info green-light scan and activates strictly based on non-empty input', () => {
     const ctx = createChatContext('ChatA', [{ is_user: false, mes: '开场白' }]);
     const { app } = createRuntime(ctx);
     app.m.load();
     app.Director.init();
 
+    // Empty input -> inactive
+    assert.equal(app.Director.isActive(), false);
+    assert.equal(ctx.extensionPrompts.gg_director_note, undefined);
+
+    // Non-empty input -> immediately active with scan=true
     app.Director.setContent('让神秘商人艾莉娅推门进来，勿抢{{user}}的台词', { immediate: true });
+    assert.equal(app.Director.isActive(), true);
 
     const entry = ctx.extensionPrompts.gg_director_note;
     assert.ok(entry, 'extension prompt should be registered');
     assert.equal(entry.position, 1, 'should use IN_CHAT position');
     assert.equal(entry.depth, 1, 'default depth should be 1 (before last user)');
-    assert.equal(entry.scan, true, 'World Info green-light scan should default to true');
+    assert.equal(entry.scan, true, 'World Info green-light scan must always be true');
     assert.equal(entry.role, 0, 'default role should be SYSTEM (0)');
     assert.ok(entry.value.includes('让神秘商人艾莉娅推门进来'), 'should contain director text');
     assert.ok(entry.value.includes('勿抢旅人的台词'), 'should resolve {{user}} placeholder');
 
-    // Switch to Depth 0 + USER role + disable World Info scan
+    // Switch to Depth 0 + USER role -> scan stays true
     app.config_obj.directorPositionMode = 'after_last_user';
     app.config_obj.directorRole = 'user';
-    app.config_obj.directorScanWorldInfo = false;
     app.Director.syncExtensionPrompt();
 
     const updated = ctx.extensionPrompts.gg_director_note;
     assert.equal(updated.depth, 0);
     assert.equal(updated.role, 1);
-    assert.equal(updated.scan, false);
+    assert.equal(updated.scan, true, 'World Info scan must remain always true');
 
-    // Pausing note clears extension prompt
-    app.Director.setEnabled(false);
+    // Whitespace / empty input -> immediately inactive & cleared
+    app.Director.setContent('   ', { immediate: true });
+    assert.equal(app.Director.isActive(), false);
     assert.equal(ctx.extensionPrompts.gg_director_note, undefined);
+});
+
+test('history keeps at most 10 deduplicated MRU items with short chip previews and click-to-reuse', () => {
+    const ctx = createChatContext('ChatA', [{ is_user: false, mes: '开场白' }]);
+    const { app } = createRuntime(ctx);
+    app.m.load();
+    app.Director.init();
+
+    assert.equal(app.Director.MAX_HISTORY, 10);
+    assert.equal(app.Director.truncateChipLabel('推进剧情'), '推进剧情');
+    assert.equal(app.Director.truncateChipLabel('让神秘商人艾莉娅推门进来并递出密信'), '让神秘商人艾莉娅…');
+
+    for (let i = 1; i <= 12; i++) {
+        app.Director.setContent(`第${i}条非常长的导演测试指令内容`, { immediate: true });
+        app.Director.clearNote(true);
+    }
+
+    const hist = app.Director.getState().history;
+    assert.equal(hist.length, 10, 'history must cap at 10 items');
+    assert.equal(hist[0].content, '第12条非常长的导演测试指令内容', 'most recent item first');
+    assert.equal(hist[9].content, '第3条非常长的导演测试指令内容', 'oldest beyond 10 dropped');
+
+    // Clicking an older history item fills it cleanly
+    app.Director.applyHistoryItem(hist[5].id);
+    assert.equal(app.Director.getState().content, hist[5].content);
+    assert.equal(app.Director.isActive(), true);
 });
 
 test('single-turn (once) note survives Swipe/Regenerate and auto-consumes on next user turn before World Info scan', () => {

@@ -103,15 +103,12 @@
         tableViewMode: 'card',         // 🆕 数据表视图模式：'card' 卡片视图 | 'table' 表格视图
         cardSplitTimeline: true,       // 🆕 卡片视图是否按分号自动拆分为时间轴节点
         // ==================== 🎬 导演便签配置 ====================
-        directorEnabled: true,         // ✅ 启用导演便签功能
         directorShowBar: true,         // ✅ 在聊天输入框上方显示快捷折叠条
         directorBarCollapsed: true,    // 📁 快捷折叠条默认折叠状态
-        directorScanWorldInfo: true,   // 🟢 允许触发世界书绿灯关键词 (scan: true)
         directorPositionMode: 'before_last_user', // 'before_last_user' | 'after_last_user' | 'custom'
         directorDepth: 1,              // 自定义注入深度
         directorRole: 'system',        // 'system' | 'user'
-        directorTemplate: '【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）',
-        directorChips: ['推进剧情', '制造冲突', '放慢节奏，细腻描写', '制造反转', '切换场景', '勿抢{{user}}的台词和行动']
+        directorTemplate: '【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）'
     };
 
     // ==================== API配置对象 ====================
@@ -2028,15 +2025,12 @@
                 C.tableViewMode = globalConfig.tableViewMode === 'table' ? 'table' : 'card';
                 C.cardSplitTimeline = globalConfig.cardSplitTimeline !== undefined ? globalConfig.cardSplitTimeline : true;
                 // 🎬 导演便签全局配置
-                if (globalConfig.directorEnabled !== undefined) C.directorEnabled = globalConfig.directorEnabled;
                 if (globalConfig.directorShowBar !== undefined) C.directorShowBar = globalConfig.directorShowBar;
                 if (globalConfig.directorBarCollapsed !== undefined) C.directorBarCollapsed = globalConfig.directorBarCollapsed;
-                if (globalConfig.directorScanWorldInfo !== undefined) C.directorScanWorldInfo = globalConfig.directorScanWorldInfo;
                 if (globalConfig.directorPositionMode !== undefined) C.directorPositionMode = globalConfig.directorPositionMode;
                 if (globalConfig.directorDepth !== undefined) C.directorDepth = globalConfig.directorDepth;
                 if (globalConfig.directorRole !== undefined) C.directorRole = globalConfig.directorRole;
                 if (globalConfig.directorTemplate !== undefined) C.directorTemplate = globalConfig.directorTemplate;
-                if (Array.isArray(globalConfig.directorChips)) C.directorChips = globalConfig.directorChips;
 
                 if (globalApiConfig.summarySource !== undefined) API_CONFIG.summarySource = globalApiConfig.summarySource;
                 else API_CONFIG.summarySource = 'chat';

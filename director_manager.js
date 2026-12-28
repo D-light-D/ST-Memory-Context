@@ -1,7 +1,8 @@
 // ========================================================================
 // 🎬 导演便签管理器 - Director Note Manager for ST-Memory-Context
-// 支持：单轮（带 Swipe/重生成保护）/ 常驻、世界书绿灯扫描 (scan: true)、
-//      {{DIRECTOR_NOTE}} 宏锚点、输入框上方折叠条 & 插件弹窗管理
+// 支持：单轮（带 Swipe/重生成保护）/ 常驻、默认触发世界书绿灯扫描 (scan: true)、
+//      {{DIRECTOR_NOTE}} 宏锚点、历史指令快捷复用（最多10条）、
+//      有输入即生效（无独立启用开关）、输入框上方折叠条 & 插件弹窗管理
 // ========================================================================
 (function () {
     'use strict';
@@ -15,34 +16,22 @@
     const PROMPT_KEY = 'gg_director_note';
     const MACRO_TOKEN = '{{DIRECTOR_NOTE}}';
     const STORAGE_PREFIX = 'gg_director_';
-    const MAX_HISTORY = 30;
+    const MAX_HISTORY = 10;
+    const CHIP_PREVIEW_LEN = 8;
 
     const DEFAULT_TEMPLATE = `【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）`;
 
-    const DEFAULT_CHIPS = [
-        '推进剧情',
-        '制造冲突',
-        '放慢节奏，细腻描写',
-        '制造反转',
-        '切换场景',
-        '勿抢{{user}}的台词和行动'
-    ];
-
     const DEFAULT_CONFIG = {
-        directorEnabled: true,
         directorShowBar: true,
         directorBarCollapsed: true,
-        directorScanWorldInfo: true,
         directorPositionMode: 'before_last_user', // 'before_last_user' | 'after_last_user' | 'custom'
         directorDepth: 1,
         directorRole: 'system', // 'system' | 'user'
-        directorTemplate: DEFAULT_TEMPLATE,
-        directorChips: [...DEFAULT_CHIPS]
+        directorTemplate: DEFAULT_TEMPLATE
     };
 
     function createEmptyState() {
         return {
-            enabled: true,
             mode: 'once', // 'once' | 'persistent'
             content: '',
             armedFloor: null,
@@ -94,10 +83,8 @@
 
     function ensureConfigDefaults(cfg) {
         if (!cfg || typeof cfg !== 'object') return;
-        if (cfg.directorEnabled === undefined) cfg.directorEnabled = DEFAULT_CONFIG.directorEnabled;
         if (cfg.directorShowBar === undefined) cfg.directorShowBar = DEFAULT_CONFIG.directorShowBar;
         if (cfg.directorBarCollapsed === undefined) cfg.directorBarCollapsed = DEFAULT_CONFIG.directorBarCollapsed;
-        if (cfg.directorScanWorldInfo === undefined) cfg.directorScanWorldInfo = DEFAULT_CONFIG.directorScanWorldInfo;
         if (!['before_last_user', 'after_last_user', 'custom'].includes(cfg.directorPositionMode)) {
             cfg.directorPositionMode = DEFAULT_CONFIG.directorPositionMode;
         }
@@ -112,9 +99,6 @@
         }
         if (typeof cfg.directorTemplate !== 'string' || !cfg.directorTemplate.trim()) {
             cfg.directorTemplate = DEFAULT_TEMPLATE;
-        }
-        if (!Array.isArray(cfg.directorChips)) {
-            cfg.directorChips = [...DEFAULT_CHIPS];
         }
     }
 
@@ -140,6 +124,13 @@
             .replace(/'/g, '&#39;');
     }
 
+    function truncateChipLabel(text, maxLen = CHIP_PREVIEW_LEN) {
+        const singleLine = String(text || '').trim().replace(/\s+/g, ' ');
+        const chars = Array.from(singleLine);
+        if (chars.length <= maxLen) return singleLine;
+        return chars.slice(0, maxLen).join('') + '…';
+    }
+
     function cloneState(src) {
         try {
             return JSON.parse(JSON.stringify(src));
@@ -151,7 +142,6 @@
     function normalizeState(raw) {
         const base = createEmptyState();
         if (!raw || typeof raw !== 'object') return base;
-        base.enabled = raw.enabled !== undefined ? Boolean(raw.enabled) : true;
         base.mode = raw.mode === 'persistent' ? 'persistent' : 'once';
         base.content = typeof raw.content === 'string' ? raw.content : '';
         base.armedFloor = Number.isInteger(raw.armedFloor) ? raw.armedFloor : null;
@@ -370,19 +360,18 @@
         return resolvePlaceholders(assembled).trim();
     }
 
+    // 只要有非空输入即启用，无输入即不启用（仍遵循插件全局主开关）
     function isActive() {
         const cfg = getConfig();
         return Boolean(
             cfg.masterSwitch !== false &&
-            cfg.directorEnabled !== false &&
-            state.enabled &&
             typeof state.content === 'string' &&
             state.content.trim().length > 0 &&
             hasActiveChat()
         );
     }
 
-    // ==================== SillyTavern setExtensionPrompt（世界书绿灯核心） ====================
+    // ==================== SillyTavern setExtensionPrompt（默认触发世界书绿灯） ====================
 
     function clearExtensionPrompt() {
         const ctx = getCtx();
@@ -410,14 +399,13 @@
             return;
         }
 
-        const cfg = getConfig();
         const position = 1; // extension_prompt_types.IN_CHAT
         const depth = getEffectiveDepth();
-        const scan = cfg.directorScanWorldInfo !== false; // 🔥 true => 触发世界书绿灯关键词扫描
+        const scan = true; // 始终开启世界书绿灯关键词扫描
         const role = getEffectiveRole() === 'user' ? 1 : 0; // 0=SYSTEM, 1=USER
         const filter = () => {
             const c = getConfig();
-            return !window.isSummarizing && c.masterSwitch !== false && c.directorEnabled !== false && state.enabled && Boolean(state.content.trim());
+            return !window.isSummarizing && c.masterSwitch !== false && Boolean(state.content.trim());
         };
 
         try {
@@ -427,22 +415,28 @@
         }
     }
 
-    // ==================== 单轮生命周期 & Swipe / 重生成保护 ====================
+    // ==================== 历史指令记录（最多10条，去重MRU） ====================
 
     function pushHistory(content, mode) {
         const trimmed = String(content || '').trim();
         if (!trimmed) return;
         const now = Date.now();
-        // 避免与最近一条完全重复
-        if (state.history.length > 0 && state.history[0].content.trim() === trimmed) {
-            state.history[0].consumedAt = now;
-            state.history[0].mode = mode === 'persistent' ? 'persistent' : 'once';
+        const normalizedMode = mode === 'persistent' ? 'persistent' : 'once';
+
+        // 去重：若历史中已存在相同指令，将其移至最前并更新时间
+        const existingIdx = state.history.findIndex(item => item && item.content.trim() === trimmed);
+        if (existingIdx !== -1) {
+            const existing = state.history.splice(existingIdx, 1)[0];
+            existing.mode = normalizedMode;
+            existing.consumedAt = now;
+            state.history.unshift(existing);
             return;
         }
+
         state.history.unshift({
             id: `${now}_${Math.random().toString(36).slice(2, 7)}`,
             content: trimmed,
-            mode: mode === 'persistent' ? 'persistent' : 'once',
+            mode: normalizedMode,
             createdAt: now,
             consumedAt: now
         });
@@ -450,6 +444,8 @@
             state.history.length = MAX_HISTORY;
         }
     }
+
+    // ==================== 单轮生命周期 & Swipe / 重生成保护 ====================
 
     function consumeOnceNote(reason = 'next_turn') {
         const trimmed = String(state.content || '').trim();
@@ -483,7 +479,6 @@
         if (window.isSummarizing) return;
         const consumed = maybeConsumeBeforeNewTurn();
         if (!consumed) {
-            // 新消息发出前确保最新的便签已经同步给世界书扫描
             syncExtensionPrompt();
         }
     }
@@ -491,12 +486,18 @@
     function onBeforeGenerate(type, options, dryRun) {
         if (dryRun || type === 'quiet' || window.isSummarizing) return;
         const cfg = getConfig();
-        if (cfg.masterSwitch === false || cfg.directorEnabled === false) {
+        if (cfg.masterSwitch === false) {
             clearExtensionPrompt();
             return;
         }
 
-        if (state.mode === 'once' && state.enabled && state.content.trim()) {
+        const trimmed = String(state.content || '').trim();
+        if (!trimmed) {
+            clearExtensionPrompt();
+            return;
+        }
+
+        if (state.mode === 'once') {
             const ctx = getCtx();
             const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
             const lastUser = getLastUserInfo(chat);
@@ -513,27 +514,34 @@
                 return;
             }
 
-            // 首次为本轮上膛，绑定当前最后一条用户消息楼层
+            // 首次为本轮上膛，绑定当前最后一条用户消息楼层，并记录到历史指令
             state.armedFloor = lastUser ? lastUser.index : Math.max(0, chat.length - 1);
             state.armedUserSig = lastUser ? lastUser.sig : null;
+            pushHistory(trimmed, 'once');
             persistState(false);
             syncExtensionPrompt();
             refreshUI();
             return;
         }
 
+        // 常驻模式：记录到历史指令（MRU 去重）并同步
+        pushHistory(trimmed, 'persistent');
+        persistState(false);
         syncExtensionPrompt();
+        refreshUI();
     }
 
     function onCharacterMessageRendered() {
         if (window.isSummarizing) return;
-        if (state.mode === 'once' && state.enabled && state.content.trim() && state.armedFloor === null) {
+        const trimmed = String(state.content || '').trim();
+        if (state.mode === 'once' && trimmed && state.armedFloor === null) {
             const ctx = getCtx();
             const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
             const lastUser = getLastUserInfo(chat);
             if (lastUser) {
                 state.armedFloor = lastUser.index;
                 state.armedUserSig = lastUser.sig;
+                pushHistory(trimmed, 'once');
                 persistState(false);
             }
         }
@@ -640,7 +648,7 @@
 
         const formattedText = formatPromptText(state.content);
 
-        // 1. 总结 / 追溯 / 手机小剧场 / 未启用：彻底屏蔽并清洗
+        // 1. 总结 / 追溯 / 手机小剧场 / 无输入：彻底屏蔽并清洗
         if (window.isSummarizing || phoneSignal || !isActive() || !formattedText) {
             stripDirectorMacro();
             if (formattedText) {
@@ -662,6 +670,7 @@
                 if (lastUser) {
                     state.armedFloor = lastUser.index;
                     state.armedUserSig = lastUser.sig;
+                    pushHistory(state.content, 'once');
                     persistState(false);
                 }
             }
@@ -687,14 +696,12 @@
             if (anchorIndex === -1) {
                 anchorIndex = i;
             } else {
-                // 多个锚点只保留第一个，其余去重清洗
                 const cleaned = text.split(MACRO_TOKEN).join('');
                 setPrimaryTextToMessage(ev.chat[i], cleaned);
             }
         }
 
         if (anchorIndex !== -1) {
-            // 优先使用宏锚点：先移除 setExtensionPrompt 注入的副本（保留其已完成的绿灯扫描效果）
             const targetMsg = ev.chat[anchorIndex];
             removeNativeInjectedCopy(formattedText);
             const newAnchorIdx = ev.chat.indexOf(targetMsg);
@@ -762,12 +769,8 @@
         const changed = text !== state.content;
         state.content = text;
         if (options.resetArmed !== false && changed) {
-            // 用户主动修改内容，重新作为新指令上膛
             state.armedFloor = null;
             state.armedUserSig = null;
-        }
-        if (options.autoEnable && text.trim()) {
-            state.enabled = true;
         }
         syncExtensionPrompt();
         persistState(Boolean(options.immediate));
@@ -778,16 +781,8 @@
         const normalized = nextMode === 'persistent' ? 'persistent' : 'once';
         if (state.mode === normalized) return;
         state.mode = normalized;
-        // 切换模式时重置上膛标记，避免旧楼层残留误判
         state.armedFloor = null;
         state.armedUserSig = null;
-        syncExtensionPrompt();
-        persistState(true);
-        refreshUI();
-    }
-
-    function setEnabled(nextEnabled) {
-        state.enabled = Boolean(nextEnabled);
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -806,53 +801,45 @@
         refreshUI();
     }
 
-    function appendChip(chipText) {
-        const chip = String(chipText || '').trim();
-        if (!chip) return;
-        const current = String(state.content || '').trim();
-        const next = current ? `${current}；${chip}` : chip;
-        setContent(next, { autoEnable: true, immediate: false });
-    }
-
+    // 点击历史快捷条项：直接填入（若当前是空或上一轮已触发待清则直接替换；若正在编辑其他内容则替换并保留旧内容到历史）
     function applyHistoryItem(id, targetMode = null) {
         const item = state.history.find(h => h.id === id);
         if (!item) return;
-        state.mode = targetMode || item.mode || 'once';
-        state.enabled = true;
+        const prev = String(state.content || '').trim();
+        if (prev && prev !== item.content.trim()) {
+            pushHistory(prev, state.mode);
+        }
+        if (targetMode) {
+            state.mode = targetMode === 'persistent' ? 'persistent' : 'once';
+        }
         state.content = item.content;
         state.armedFloor = null;
         state.armedUserSig = null;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
-        if (typeof toastr !== 'undefined') {
-            toastr.success(`已填入为${state.mode === 'persistent' ? '常驻' : '单轮'}导演便签`, '导演便签', { timeOut: 1800 });
-        }
     }
 
     function deleteHistoryItem(id) {
         state.history = state.history.filter(h => h.id !== id);
         persistState(true);
-        refreshModalIfOpen();
+        refreshUI();
     }
 
     function clearHistory() {
         state.history = [];
         persistState(true);
-        refreshModalIfOpen();
+        refreshUI();
     }
 
     function getStatusInfo() {
         const cfg = getConfig();
         const trimmed = String(state.content || '').trim();
-        if (cfg.masterSwitch === false || cfg.directorEnabled === false) {
-            return { kind: 'disabled', badge: '已关闭', hint: '导演便签总开关未开启' };
+        if (cfg.masterSwitch === false) {
+            return { kind: 'disabled', badge: '已休眠', hint: '记忆插件主开关已休眠' };
         }
         if (!trimmed) {
-            return { kind: 'empty', badge: '待命', hint: '点击展开输入本轮或常驻导演指令' };
-        }
-        if (!state.enabled) {
-            return { kind: 'paused', badge: '已暂停', hint: trimmed };
+            return { kind: 'empty', badge: '未启用', hint: '输入指令即生效' };
         }
         if (state.mode === 'persistent') {
             return { kind: 'persistent', badge: '常驻生效', hint: trimmed };
@@ -867,18 +854,21 @@
 
     // ==================== UI 1：聊天输入框上方折叠条 ====================
 
-    function buildChipsHtml(chips, btnClass) {
-        if (!Array.isArray(chips) || chips.length === 0) return '';
-        return chips.map((chip, idx) =>
-            `<button type="button" class="${btnClass}" data-chip-idx="${idx}" title="点击追加到便签">${escHtml(chip)}</button>`
-        ).join('');
+    function buildHistoryChipsHtml(historyList) {
+        if (!Array.isArray(historyList) || historyList.length === 0) {
+            return '';
+        }
+        return historyList.slice(0, MAX_HISTORY).map(item => {
+            const label = truncateChipLabel(item.content, CHIP_PREVIEW_LEN);
+            return `<button type="button" class="gg-dir-chip" data-hist-id="${escHtml(item.id)}" title="${escHtml(item.content)}">${escHtml(label)}</button>`;
+        }).join('');
     }
 
     function mountQuickBar() {
         if (typeof $ === 'undefined' || typeof document === 'undefined') return;
         const cfg = getConfig();
 
-        const shouldShow = Boolean(cfg.masterSwitch !== false && cfg.directorEnabled !== false && cfg.directorShowBar !== false && hasActiveChat());
+        const shouldShow = Boolean(cfg.masterSwitch !== false && cfg.directorShowBar !== false && hasActiveChat());
         let $bar = $('#gg-director-bar');
 
         if (!shouldShow) {
@@ -897,14 +887,10 @@
                     <div class="gg-dir-bar-left" id="gg-dir-bar-toggle-area" title="点击展开/收起导演便签">
                         <span class="gg-dir-icon"><i class="fa-solid fa-clapperboard"></i></span>
                         <span class="gg-dir-title">导演便签</span>
-                        <span id="gg-dir-status-badge" class="gg-dir-badge is-empty">待命</span>
+                        <span id="gg-dir-status-badge" class="gg-dir-badge is-empty">未启用</span>
                         <span id="gg-dir-preview" class="gg-dir-preview"></span>
                     </div>
                     <div class="gg-dir-bar-actions">
-                        <label class="gg-dir-switch" title="启用/暂停当前便签">
-                            <input type="checkbox" id="gg-dir-bar-enable" />
-                            <span class="gg-dir-switch-track"></span>
-                        </label>
                         <button type="button" id="gg-dir-bar-manage" class="gg-dir-icon-btn" title="打开导演便签管理与历史">
                             <i class="fa-solid fa-sliders"></i>
                         </button>
@@ -919,20 +905,16 @@
                             <button type="button" class="gg-dir-mode-btn" data-mode="once" title="仅指导本轮回复；重生成/Swipe保留，发送下轮新消息时自动清空并归档">
                                 <i class="fa-solid fa-bolt"></i> 单轮
                             </button>
-                            <button type="button" class="gg-dir-mode-btn" data-mode="persistent" title="每轮持续生效，直到手动关闭或清空">
+                            <button type="button" class="gg-dir-mode-btn" data-mode="persistent" title="每轮持续生效，直到手动清空">
                                 <i class="fa-solid fa-thumbtack"></i> 常驻
                             </button>
                         </div>
-                        <label class="gg-dir-wi-toggle" title="开启后，便签中提到的关键词可点亮世界书绿灯条目">
-                            <input type="checkbox" id="gg-dir-bar-wi" />
-                            <span>🟢 触发世界书</span>
-                        </label>
                         <div class="gg-dir-ctrl-spacer"></div>
                         <button type="button" id="gg-dir-bar-clear" class="gg-dir-mini-btn" title="清空当前便签（自动存入历史）">
                             <i class="fa-solid fa-eraser"></i> 清空
                         </button>
                     </div>
-                    <textarea id="gg-dir-bar-input" class="gg-dir-textarea" rows="2" placeholder="输入导演指令，例如：让神秘商人突然出现并递出密信；氛围紧张悬疑..."></textarea>
+                    <textarea id="gg-dir-bar-input" class="gg-dir-textarea" rows="2" placeholder="输入导演指令即自动生效（留空则不生效），例如：让神秘商人突然出现并递出密信..."></textarea>
                     <div class="gg-dir-chips" id="gg-dir-bar-chips"></div>
                 </div>
             </div>`;
@@ -960,11 +942,6 @@
             toggleCollapse();
         });
 
-        $bar.find('#gg-dir-bar-enable').on('change', function (e) {
-            e.stopPropagation();
-            setEnabled($(this).is(':checked'));
-        });
-
         $bar.find('#gg-dir-bar-manage').on('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -972,16 +949,7 @@
         });
 
         $bar.find('.gg-dir-mode-btn').on('click', function () {
-            const nextMode = $(this).data('mode');
-            setMode(nextMode);
-        });
-
-        $bar.find('#gg-dir-bar-wi').on('change', function () {
-            const cfg = getConfig();
-            cfg.directorScanWorldInfo = $(this).is(':checked');
-            saveGlobalConfig(true);
-            syncExtensionPrompt();
-            refreshModalIfOpen();
+            setMode($(this).data('mode'));
         });
 
         $bar.find('#gg-dir-bar-clear').on('click', () => {
@@ -989,17 +957,15 @@
         });
 
         $bar.find('#gg-dir-bar-input').on('input', function () {
-            const val = $(this).val();
-            setContent(val, { autoEnable: true, skipTextareaSync: true });
+            setContent($(this).val(), { skipTextareaSync: true });
         }).on('blur', function () {
             persistState(true);
         });
 
         $bar.find('#gg-dir-bar-chips').on('click', '.gg-dir-chip', function () {
-            const idx = Number($(this).data('chip-idx'));
-            const cfg = getConfig();
-            if (Array.isArray(cfg.directorChips) && cfg.directorChips[idx]) {
-                appendChip(cfg.directorChips[idx]);
+            const id = String($(this).data('hist-id') || '');
+            if (id) {
+                applyHistoryItem(id);
                 $bar.find('#gg-dir-bar-input').focus();
             }
         });
@@ -1009,7 +975,7 @@
         if (typeof $ === 'undefined') return;
         const cfg = getConfig();
         const $bar = $('#gg-director-bar');
-        const shouldShow = Boolean(cfg.masterSwitch !== false && cfg.directorEnabled !== false && cfg.directorShowBar !== false && hasActiveChat());
+        const shouldShow = Boolean(cfg.masterSwitch !== false && cfg.directorShowBar !== false && hasActiveChat());
 
         if (!shouldShow) {
             if ($bar.length) $bar.hide();
@@ -1030,7 +996,7 @@
 
         const $badge = $bar.find('#gg-dir-status-badge');
         $badge
-            .removeClass('is-empty is-once is-persistent is-armed is-paused is-disabled')
+            .removeClass('is-empty is-once is-persistent is-armed is-disabled')
             .addClass(`is-${status.kind}`)
             .text(status.badge);
 
@@ -1038,9 +1004,6 @@
         $bar.find('#gg-dir-preview')
             .text(isCollapsed && previewText ? previewText : '')
             .toggle(isCollapsed && Boolean(previewText));
-
-        $bar.find('#gg-dir-bar-enable').prop('checked', Boolean(state.enabled));
-        $bar.find('#gg-dir-bar-wi').prop('checked', cfg.directorScanWorldInfo !== false);
 
         $bar.find('.gg-dir-mode-btn').each(function () {
             $(this).toggleClass('is-selected', $(this).data('mode') === state.mode);
@@ -1058,14 +1021,16 @@
             }
         }
 
-        $bar.find('#gg-dir-bar-chips').html(buildChipsHtml(cfg.directorChips, 'gg-dir-chip'));
+        const chipsHtml = buildHistoryChipsHtml(state.history);
+        const $chips = $bar.find('#gg-dir-bar-chips');
+        $chips.html(chipsHtml).toggle(Boolean(chipsHtml));
     }
 
     // ==================== UI 2：插件弹窗管理页 ====================
 
     function renderHistoryListHtml() {
         if (!state.history || state.history.length === 0) {
-            return `<div class="gg-dir-empty-box">暂无历史导演便签记录（单轮便签触发消费或清空后会自动归档在此）</div>`;
+            return `<div class="gg-dir-empty-box">暂无历史导演指令（使用过或清空的指令会自动记录在此，最多保留 ${MAX_HISTORY} 条，同时会显示在快捷条下方方便一键复用）</div>`;
         }
         return state.history.map(item => `
             <div class="gg-dir-history-item" data-id="${escHtml(item.id)}">
@@ -1085,18 +1050,6 @@
         `).join('');
     }
 
-    function renderChipsManagerHtml(chips) {
-        if (!Array.isArray(chips) || chips.length === 0) {
-            return `<div class="gg-dir-empty-box">暂无快捷芯片，可在下方添加</div>`;
-        }
-        return chips.map((chip, idx) => `
-            <span class="gg-dir-chip-manage-pill">
-                <span>${escHtml(chip)}</span>
-                <button type="button" class="gg-dir-chip-del" data-chip-idx="${idx}" title="移除芯片">×</button>
-            </span>
-        `).join('');
-    }
-
     function showModal(showBack = false) {
         if (typeof $ === 'undefined' || typeof window.Gaigai.pop !== 'function') return;
 
@@ -1109,6 +1062,7 @@
 
         const cfg = getConfig();
         const status = getStatusInfo();
+        const chipsHtml = buildHistoryChipsHtml(state.history);
 
         const html = `
         <div id="gg-director-modal" class="gg-dir-modal">
@@ -1119,10 +1073,7 @@
                         <i class="fa-solid fa-clapperboard"></i> 当前会话导演便签
                         <span id="gg-dir-modal-badge" class="gg-dir-badge is-${status.kind}">${escHtml(status.badge)}</span>
                     </div>
-                    <label class="gg-dir-inline-check">
-                        <input type="checkbox" id="gg-dir-modal-enable" ${state.enabled ? 'checked' : ''} />
-                        <span>启用本会话便签</span>
-                    </label>
+                    <span class="gg-dir-tip-inline">有内容即自动启用，留空则不生效</span>
                 </div>
 
                 <div class="gg-dir-modal-mode-row">
@@ -1134,42 +1085,34 @@
                             <i class="fa-solid fa-thumbtack"></i> 常驻生效
                         </button>
                     </div>
-                    <span class="gg-dir-tip-inline">
+                    <span class="gg-dir-tip-inline gg-dir-mode-tip">
                         ${state.mode === 'once'
                             ? '单轮模式：本轮 Swipe / 重生成均保留，发送下一轮新消息前自动归档清空。'
-                            : '常驻模式：每轮对话持续生效，直到手动暂停、清空或切回单轮。'}
+                            : '常驻模式：每轮对话持续生效，直到手动清空或切回单轮。'}
                     </span>
                 </div>
 
-                <textarea id="gg-dir-modal-input" class="gg-dir-textarea is-large" rows="4" placeholder="在此输入指导剧情走向、角色行动、氛围节奏的导演便签...">${escHtml(state.content)}</textarea>
+                <textarea id="gg-dir-modal-input" class="gg-dir-textarea is-large" rows="4" placeholder="在此输入指导剧情走向、角色行动、氛围节奏的导演便签（留空即停用）...">${escHtml(state.content)}</textarea>
 
-                <div class="gg-dir-chips" id="gg-dir-modal-chips">${buildChipsHtml(cfg.directorChips, 'gg-dir-chip')}</div>
+                <div class="gg-dir-chips" id="gg-dir-modal-chips" style="${chipsHtml ? '' : 'display:none;'}">${chipsHtml}</div>
 
                 <div class="gg-dir-btn-row">
                     <button type="button" id="gg-dir-modal-clear" class="gg-dir-btn">
-                        <i class="fa-solid fa-eraser"></i> 清空并归档到历史
+                        <i class="fa-solid fa-eraser"></i> 清空并存入历史
                     </button>
                 </div>
             </div>
 
-            <!-- 2. 注入位置与世界书绿灯设置 -->
+            <!-- 2. 注入与显示设置 -->
             <div class="gg-dir-card">
                 <div class="gg-dir-card-hd">
-                    <div class="gg-dir-card-title"><i class="fa-solid fa-sliders"></i> 注入与世界书设置（全局）</div>
+                    <div class="gg-dir-card-title"><i class="fa-solid fa-sliders"></i> 注入与显示设置（全局）</div>
                 </div>
 
                 <div class="gg-dir-setting-grid">
-                    <label class="gg-dir-inline-check">
-                        <input type="checkbox" id="gg-dir-cfg-enabled" ${cfg.directorEnabled ? 'checked' : ''} />
-                        <span>启用导演便签功能</span>
-                    </label>
-                    <label class="gg-dir-inline-check">
+                    <label class="gg-dir-inline-check is-full">
                         <input type="checkbox" id="gg-dir-cfg-showbar" ${cfg.directorShowBar ? 'checked' : ''} />
                         <span>在聊天输入框上方显示快捷折叠条</span>
-                    </label>
-                    <label class="gg-dir-inline-check is-full">
-                        <input type="checkbox" id="gg-dir-cfg-scanwi" ${cfg.directorScanWorldInfo ? 'checked' : ''} />
-                        <span>🟢 允许触发世界书绿灯关键词（通过酒馆原生 <code>scan: true</code> 扫描）</span>
                     </label>
                 </div>
 
@@ -1196,7 +1139,7 @@
                 </div>
 
                 <div class="gg-dir-macro-hint">
-                    <span>⚓ 进阶用法：在预设或世界书中放入 <code>${MACRO_TOKEN}</code> 即可精确指定插入位置（仍保留世界书绿灯扫描）。</span>
+                    <span>⚓ 进阶用法：在预设或世界书中放入 <code>${MACRO_TOKEN}</code> 可精确指定插入位置；便签默认参与世界书绿灯关键词扫描。</span>
                     <button type="button" id="gg-dir-copy-macro" class="gg-dir-mini-btn">复制宏变量</button>
                 </div>
 
@@ -1209,23 +1152,12 @@
                 </div>
             </div>
 
-            <!-- 3. 快捷标签芯片管理 -->
+            <!-- 3. 本会话历史指令（最多10条） -->
             <div class="gg-dir-card">
                 <div class="gg-dir-card-hd">
-                    <div class="gg-dir-card-title"><i class="fa-solid fa-tags"></i> 快捷指令芯片</div>
-                    <button type="button" id="gg-dir-reset-chips" class="gg-dir-mini-btn">恢复默认芯片</button>
-                </div>
-                <div id="gg-dir-chips-manage" class="gg-dir-chips-manage">${renderChipsManagerHtml(cfg.directorChips)}</div>
-                <div class="gg-dir-chip-add-row">
-                    <input type="text" id="gg-dir-new-chip" class="gg-dir-input" placeholder="输入新的快捷指令，如：加快节奏 / 视角切回主角" />
-                    <button type="button" id="gg-dir-add-chip" class="gg-dir-btn">添加芯片</button>
-                </div>
-            </div>
-
-            <!-- 4. 本会话历史记录 -->
-            <div class="gg-dir-card">
-                <div class="gg-dir-card-hd">
-                    <div class="gg-dir-card-title"><i class="fa-solid fa-clock-rotate-left"></i> 本会话历史便签 (${state.history.length}/${MAX_HISTORY})</div>
+                    <div class="gg-dir-card-title" id="gg-dir-history-title">
+                        <i class="fa-solid fa-clock-rotate-left"></i> 历史指令记录 (${state.history.length}/${MAX_HISTORY})
+                    </div>
                     <button type="button" id="gg-dir-clear-history" class="gg-dir-mini-btn is-danger">清空历史</button>
                 </div>
                 <div id="gg-dir-history-list" class="gg-dir-history-list">${renderHistoryListHtml()}</div>
@@ -1240,25 +1172,20 @@
         const $modal = $('#gg-director-modal');
         if (!$modal.length) return;
 
-        $modal.find('#gg-dir-modal-enable').on('change', function () {
-            setEnabled($(this).is(':checked'));
-        });
-
         $modal.find('.gg-dir-mode-btn').on('click', function () {
             setMode($(this).data('mode'));
         });
 
         $modal.find('#gg-dir-modal-input').on('input', function () {
-            setContent($(this).val(), { autoEnable: true, skipTextareaSync: true });
+            setContent($(this).val(), { skipTextareaSync: true });
         }).on('blur', function () {
             persistState(true);
         });
 
         $modal.find('#gg-dir-modal-chips').on('click', '.gg-dir-chip', function () {
-            const idx = Number($(this).data('chip-idx'));
-            const cfg = getConfig();
-            if (Array.isArray(cfg.directorChips) && cfg.directorChips[idx]) {
-                appendChip(cfg.directorChips[idx]);
+            const id = String($(this).data('hist-id') || '');
+            if (id) {
+                applyHistoryItem(id);
                 $modal.find('#gg-dir-modal-input').focus();
             }
         });
@@ -1268,27 +1195,11 @@
         });
 
         // 全局配置项
-        $modal.find('#gg-dir-cfg-enabled').on('change', function () {
-            const cfg = getConfig();
-            cfg.directorEnabled = $(this).is(':checked');
-            saveGlobalConfig(true);
-            syncExtensionPrompt();
-            refreshUI();
-        });
-
         $modal.find('#gg-dir-cfg-showbar').on('change', function () {
             const cfg = getConfig();
             cfg.directorShowBar = $(this).is(':checked');
             saveGlobalConfig(true);
             mountQuickBar();
-            refreshQuickBar();
-        });
-
-        $modal.find('#gg-dir-cfg-scanwi').on('change', function () {
-            const cfg = getConfig();
-            cfg.directorScanWorldInfo = $(this).is(':checked');
-            saveGlobalConfig(true);
-            syncExtensionPrompt();
             refreshQuickBar();
         });
 
@@ -1341,52 +1252,15 @@
             if (typeof toastr !== 'undefined') toastr.info('已恢复默认指令模板', '导演便签', { timeOut: 1500 });
         });
 
-        // 快捷芯片管理
-        const addChipFromInput = () => {
-            const $inp = $modal.find('#gg-dir-new-chip');
-            const val = String($inp.val() || '').trim();
-            if (!val) return;
-            const cfg = getConfig();
-            if (!cfg.directorChips.includes(val)) {
-                cfg.directorChips.push(val);
-                saveGlobalConfig(true);
-            }
-            $inp.val('');
-            refreshUI();
-        };
-
-        $modal.find('#gg-dir-add-chip').on('click', addChipFromInput);
-        $modal.find('#gg-dir-new-chip').on('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                addChipFromInput();
-            }
-        });
-
-        $modal.find('#gg-dir-chips-manage').on('click', '.gg-dir-chip-del', function () {
-            const idx = Number($(this).data('chip-idx'));
-            const cfg = getConfig();
-            if (Number.isInteger(idx) && idx >= 0 && idx < cfg.directorChips.length) {
-                cfg.directorChips.splice(idx, 1);
-                saveGlobalConfig(true);
-                refreshUI();
-            }
-        });
-
-        $modal.find('#gg-dir-reset-chips').on('click', () => {
-            const cfg = getConfig();
-            cfg.directorChips = [...DEFAULT_CHIPS];
-            saveGlobalConfig(true);
-            refreshUI();
-        });
-
         // 历史记录操作
         $modal.find('#gg-dir-history-list')
             .on('click', '.gg-dir-hist-once', function () {
                 applyHistoryItem(String($(this).data('id')), 'once');
+                if (typeof toastr !== 'undefined') toastr.success('已填入为单轮导演便签', '导演便签', { timeOut: 1500 });
             })
             .on('click', '.gg-dir-hist-pers', function () {
                 applyHistoryItem(String($(this).data('id')), 'persistent');
+                if (typeof toastr !== 'undefined') toastr.success('已填入为常驻导演便签', '导演便签', { timeOut: 1500 });
             })
             .on('click', '.gg-dir-hist-del', function () {
                 deleteHistoryItem(String($(this).data('id')));
@@ -1406,18 +1280,17 @@
         const status = getStatusInfo();
 
         $modal.find('#gg-dir-modal-badge')
-            .removeClass('is-empty is-once is-persistent is-armed is-paused is-disabled')
+            .removeClass('is-empty is-once is-persistent is-armed is-disabled')
             .addClass(`is-${status.kind}`)
             .text(status.badge);
 
-        $modal.find('#gg-dir-modal-enable').prop('checked', Boolean(state.enabled));
         $modal.find('.gg-dir-mode-btn').each(function () {
             $(this).toggleClass('is-selected', $(this).data('mode') === state.mode);
         });
-        $modal.find('.gg-dir-tip-inline').text(
+        $modal.find('.gg-dir-mode-tip').text(
             state.mode === 'once'
                 ? '单轮模式：本轮 Swipe / 重生成均保留，发送下一轮新消息前自动归档清空。'
-                : '常驻模式：每轮对话持续生效，直到手动暂停、清空或切回单轮。'
+                : '常驻模式：每轮对话持续生效，直到手动清空或切回单轮。'
         );
 
         if (!options.skipModalTextarea) {
@@ -1427,11 +1300,12 @@
             }
         }
 
-        $modal.find('#gg-dir-modal-chips').html(buildChipsHtml(cfg.directorChips, 'gg-dir-chip'));
-        $modal.find('#gg-dir-chips-manage').html(renderChipsManagerHtml(cfg.directorChips));
+        const chipsHtml = buildHistoryChipsHtml(state.history);
+        $modal.find('#gg-dir-modal-chips').html(chipsHtml).toggle(Boolean(chipsHtml));
+        $modal.find('#gg-dir-history-title').html(
+            `<i class="fa-solid fa-clock-rotate-left"></i> 历史指令记录 (${state.history.length}/${MAX_HISTORY})`
+        );
         $modal.find('#gg-dir-history-list').html(renderHistoryListHtml());
-        $modal.find('#gg-dir-cfg-scanwi').prop('checked', cfg.directorScanWorldInfo !== false);
-        $modal.find('#gg-dir-cfg-enabled').prop('checked', cfg.directorEnabled !== false);
         $modal.find('#gg-dir-cfg-showbar').prop('checked', cfg.directorShowBar !== false);
     }
 
@@ -1482,8 +1356,9 @@
     window.Gaigai.Director = {
         PROMPT_KEY,
         MACRO_TOKEN,
+        MAX_HISTORY,
+        CHIP_PREVIEW_LEN,
         DEFAULT_TEMPLATE,
-        DEFAULT_CHIPS,
         DEFAULT_CONFIG,
         init,
         ensureConfigDefaults,
@@ -1494,6 +1369,7 @@
         getState: () => cloneState(state),
         isActive,
         formatPromptText,
+        truncateChipLabel,
         getEffectiveDepth,
         getEffectiveRole,
         syncExtensionPrompt,
@@ -1505,9 +1381,7 @@
         onHistoryMutated,
         setContent,
         setMode,
-        setEnabled,
         clearNote,
-        appendChip,
         applyHistoryItem,
         deleteHistoryItem,
         clearHistory,
