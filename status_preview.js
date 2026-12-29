@@ -2,7 +2,7 @@
 // 📊 状态与预估模块 - Status & Context Preview for ST-Memory-Context
 // 双阶段展示：
 //   1. 最新已发送（实测）：真实请求 Token、构成拆分、上轮已点亮世界书条目
-//   2. 本次发送（预测）：零卡顿按需预估 Token、已启用世界书列表、蓝/绿灯条目预扫
+//   2. 本次发送（预测）：按酒馆真实世界书设置（扫描深度/递归开关/大小写/全词/角色过滤）预扫
 // 移动端防卡原则：折叠态 0 后台扫描、不跑重分词器、书库缓存 + 防抖 + 15ms 时间预算
 // ========================================================================
 (function () {
@@ -19,8 +19,8 @@
     const SCAN_TIME_BUDGET_MS = 15;
     const MAX_SCAN_DEPTH = 20;
 
-    // 内存缓存：按世界书名保存已加载并预编译的条目
-    const bookCache = new Map(); // bookName -> { ts, entries: CompiledEntry[] }
+    // 内存缓存：按世界书名保存原始条目数据（编译结合当前实时全局设置，避免改设置后缓存过期）
+    const bookRawCache = new Map(); // bookName -> { ts, rawEntries }
     let lastActivatedEntries = []; // 上轮 WORLD_INFO_ACTIVATED 实测条目
     let lastSentSnapshot = null;   // 上轮已发送实测统计缓存
     let lastPrediction = null;     // 最近一次预测结果缓存
@@ -51,7 +51,6 @@
 
     /**
      * 极轻量中英混排 Token 估算（5万字 < 0.5ms，不阻塞手机主线程）
-     * CJK 字符按 ~0.72 TK，其他字符（英文/标点/数字）按 ~0.28 TK
      */
     function estimateTokens(text) {
         const str = String(text || '');
@@ -72,40 +71,21 @@
         return Math.max(1, Math.ceil(cjk * 0.72 + other * 0.28));
     }
 
+    /**
+     * 统一 Token 显示：始终以保留两位小数的 k 显示（如 2.11k、2.10k、0.05k、0.00k）
+     */
     function formatTokenCount(n) {
-        const val = Number(n) || 0;
-        if (val >= 10000) return `${(val / 1000).toFixed(1)}k`;
-        if (val >= 1000) return `${(val / 1000).toFixed(2)}k`;
-        return String(Math.round(val));
-    }
-
-    function formatCharCount(n) {
-        const val = Number(n) || 0;
-        if (val >= 10000) return `${(val / 10000).toFixed(1)}万字`;
-        return `${Math.round(val)}字`;
+        const val = Number(n);
+        if (!Number.isFinite(val) || val <= 0) return '0.00k';
+        return `${(val / 1000).toFixed(2)}k`;
     }
 
     function formatDeltaTokens(delta) {
         if (delta === null || delta === undefined || !Number.isFinite(delta)) return '';
-        if (delta === 0) return '±0';
-        const sign = delta > 0 ? '+' : '-';
         const abs = Math.abs(delta);
-        return `${sign}${formatTokenCount(abs)}`;
-    }
-
-    function getMaxContext() {
-        const ctx = getCtx();
-        const candidates = [
-            ctx && ctx.maxContext,
-            window.max_context,
-            window.oai_settings && window.oai_settings.openai_max_context,
-            ctx && ctx.chatCompletionSettings && ctx.chatCompletionSettings.openai_max_context
-        ];
-        for (const v of candidates) {
-            const num = Number(v);
-            if (Number.isFinite(num) && num > 0) return Math.floor(num);
-        }
-        return 0;
+        const formatted = `${(abs / 1000).toFixed(2)}k`;
+        if (delta === 0 || formatted === '0.00k') return '±0.00k';
+        return `${delta > 0 ? '+' : '-'}${formatted}`;
     }
 
     function extractMessageText(msg) {
@@ -121,19 +101,113 @@
         return '';
     }
 
-    function getScanDepth() {
-        const candidates = [
-            window.world_info_depth,
-            window.world_info && window.world_info.scan_depth,
-            getCtx() && getCtx().worldInfoDepth
-        ];
-        for (const v of candidates) {
-            const n = Number(v);
-            if (Number.isFinite(n) && n >= 0) {
-                return Math.min(MAX_SCAN_DEPTH, Math.floor(n));
+    function resolveSimpleMacros(text, ctx) {
+        let out = String(text || '');
+        if (!out || !out.includes('{{')) return out;
+        if (ctx && typeof ctx.substituteParams === 'function') {
+            try {
+                return String(ctx.substituteParams(out) || '');
+            } catch (e) { }
+        }
+        if (ctx) {
+            if (ctx.name1) out = out.replace(/\{\{user\}\}/gi, ctx.name1);
+            if (ctx.name2) out = out.replace(/\{\{char\}\}/gi, ctx.name2);
+        }
+        return out;
+    }
+
+    /**
+     * 读取 SillyTavern 实时世界书全局扫描设置（兼容 ES 模块版酒馆的 DOM 控件与测试环境全局对象）
+     */
+    function getWorldInfoScanSettings() {
+        const readDomBool = (selector) => {
+            if (typeof $ === 'undefined') return undefined;
+            try {
+                const $el = $(selector);
+                if ($el && $el.length > 0) return Boolean($el.prop('checked'));
+            } catch (e) { }
+            return undefined;
+        };
+        const readDomNum = (selector) => {
+            if (typeof $ === 'undefined') return undefined;
+            try {
+                const $el = $(selector);
+                if ($el && $el.length > 0) {
+                    const n = Number($el.val());
+                    if (Number.isFinite(n)) return n;
+                }
+            } catch (e) { }
+            return undefined;
+        };
+
+        const ctx = getCtx();
+        const wiSettings = (window.world_info && typeof window.world_info === 'object') ? window.world_info : {};
+
+        // 1. 扫描深度：优先读酒馆 UI #world_info_depth，其次全局变量，默认 2（与 SillyTavern 原生默认一致）
+        let scanDepth = readDomNum('#world_info_depth');
+        if (scanDepth === undefined) {
+            const cands = [window.world_info_depth, wiSettings.scan_depth, ctx && ctx.worldInfoDepth];
+            for (const v of cands) {
+                if (Number.isFinite(Number(v))) { scanDepth = Number(v); break; }
             }
         }
-        return 4;
+        scanDepth = Number.isFinite(scanDepth) ? Math.max(0, Math.min(MAX_SCAN_DEPTH, Math.floor(scanDepth))) : 2;
+
+        // 2. 递归扫描开关：优先读酒馆 UI #world_info_recursive，默认 false（绝不在未启用时乱做递归！）
+        let recursive = readDomBool('#world_info_recursive');
+        if (recursive === undefined) {
+            if (typeof window.world_info_recursive === 'boolean') recursive = window.world_info_recursive;
+            else if (typeof wiSettings.recursive === 'boolean') recursive = wiSettings.recursive;
+            else recursive = false;
+        }
+
+        // 3. 最大递归步数（0 代表酒馆不限步数，移动端安全上限仍为 MAX_RECURSION_PASSES）
+        let maxRecursionSteps = readDomNum('#world_info_max_recursion_steps');
+        if (maxRecursionSteps === undefined) {
+            if (Number.isFinite(Number(window.world_info_max_recursion_steps))) {
+                maxRecursionSteps = Number(window.world_info_max_recursion_steps);
+            } else if (Number.isFinite(Number(wiSettings.max_recursion_steps))) {
+                maxRecursionSteps = Number(wiSettings.max_recursion_steps);
+            } else {
+                maxRecursionSteps = 0;
+            }
+        }
+        maxRecursionSteps = Math.max(0, Math.floor(maxRecursionSteps));
+
+        // 4. 全局大小写敏感（默认 false）
+        let caseSensitive = readDomBool('#world_info_case_sensitive');
+        if (caseSensitive === undefined) {
+            caseSensitive = Boolean(window.world_info_case_sensitive ?? wiSettings.case_sensitive ?? false);
+        }
+
+        // 5. 全局全词匹配（SillyTavern 原生默认 true）
+        let matchWholeWords = readDomBool('#world_info_match_whole_words');
+        if (matchWholeWords === undefined) {
+            if (typeof window.world_info_match_whole_words === 'boolean') matchWholeWords = window.world_info_match_whole_words;
+            else if (typeof wiSettings.match_whole_words === 'boolean') matchWholeWords = wiSettings.match_whole_words;
+            else matchWholeWords = true;
+        }
+
+        // 6. 扫描是否包含发言者名称（SillyTavern 原生默认 true）
+        let includeNames = readDomBool('#world_info_include_names');
+        if (includeNames === undefined) {
+            if (typeof window.world_info_include_names === 'boolean') includeNames = window.world_info_include_names;
+            else if (typeof wiSettings.include_names === 'boolean') includeNames = wiSettings.include_names;
+            else includeNames = true;
+        }
+
+        return {
+            scanDepth,
+            recursive: Boolean(recursive),
+            maxRecursionSteps,
+            caseSensitive: Boolean(caseSensitive),
+            matchWholeWords: Boolean(matchWholeWords),
+            includeNames: Boolean(includeNames)
+        };
+    }
+
+    function sortByTokensDesc(list) {
+        return list.slice().sort((a, b) => (Number(b.tokens) || 0) - (Number(a.tokens) || 0));
     }
 
     // ==================== 阶段 1：最新已发送（实测） ====================
@@ -159,17 +233,16 @@
             lastActivatedEntries = [];
             return;
         }
-        lastActivatedEntries = entries
-            .map(normalizeActivatedEntry)
-            .filter(Boolean);
-        // 若已有最近一次请求快照，刷新其中的世界书统计
+        lastActivatedEntries = sortByTokensDesc(
+            entries.map(normalizeActivatedEntry).filter(Boolean)
+        );
         if (lastSentSnapshot && lastSentSnapshot.hasData) {
             attachActivatedToSnapshot(lastSentSnapshot);
         }
     }
 
     function attachActivatedToSnapshot(snap) {
-        const list = lastActivatedEntries.slice();
+        const list = sortByTokensDesc(lastActivatedEntries);
         const blueCount = list.filter(e => e.constant).length;
         const greenCount = list.length - blueCount;
         const worldTokens = list.reduce((sum, e) => sum + e.tokens, 0);
@@ -182,20 +255,19 @@
     function computeLastSentSnapshot(requestData) {
         const data = requestData === undefined ? window.Gaigai.lastRequestData : requestData;
         if (!data || data === clearedRequestRef || !Array.isArray(data.chat) || data.chat.length === 0) {
+            const list = sortByTokensDesc(lastActivatedEntries);
             return {
                 hasData: false,
                 timestamp: 0,
                 totalTokens: 0,
                 exactTokens: false,
                 totalChars: 0,
-                maxContext: getMaxContext(),
-                usagePct: null,
                 messageCount: 0,
                 breakdown: { systemAndWorld: 0, memory: 0, director: 0, vector: 0, history: 0 },
-                activatedEntries: lastActivatedEntries.slice(),
-                blueCount: lastActivatedEntries.filter(e => e.constant).length,
-                greenCount: lastActivatedEntries.filter(e => !e.constant).length,
-                activatedWorldTokens: lastActivatedEntries.reduce((s, e) => s + e.tokens, 0)
+                activatedEntries: list,
+                blueCount: list.filter(e => e.constant).length,
+                greenCount: list.filter(e => !e.constant).length,
+                activatedWorldTokens: list.reduce((s, e) => s + e.tokens, 0)
             };
         }
 
@@ -226,15 +298,12 @@
             }
         }
 
-        const maxContext = getMaxContext();
         const snap = {
             hasData: true,
             timestamp: data.timestamp || Date.now(),
             totalTokens,
             exactTokens: false,
             totalChars,
-            maxContext,
-            usagePct: maxContext > 0 ? Math.round((totalTokens / maxContext) * 1000) / 10 : null,
             messageCount: data.chat.length,
             breakdown,
             activatedEntries: [],
@@ -258,9 +327,6 @@
                     if (Number.isFinite(num) && num > 0) {
                         lastSentSnapshot.totalTokens = Math.round(num);
                         lastSentSnapshot.exactTokens = true;
-                        lastSentSnapshot.usagePct = lastSentSnapshot.maxContext > 0
-                            ? Math.round((lastSentSnapshot.totalTokens / lastSentSnapshot.maxContext) * 1000) / 10
-                            : null;
                         notifyUIUpdated();
                     }
                 })
@@ -282,7 +348,7 @@
         return computeLastSentSnapshot(data);
     }
 
-    // ==================== 阶段 2：已启用世界书发现 & 缓存预扫 ====================
+    // ==================== 阶段 2：已启用世界书发现 & 精确预扫 ====================
 
     function getActiveWorldbooks() {
         const ctx = getCtx();
@@ -347,50 +413,84 @@
 
         return Array.from(bookMap.values()).map(item => ({
             name: item.name,
-            sources: Array.from(item.sources)
+            sources: Array.from(item.sources),
+            tokens: 0
         }));
     }
 
-    function compileKeyMatcher(rawKey, caseSensitive, matchWholeWords) {
-        const key = String(rawKey || '').trim();
-        if (!key) return null;
+    function passesCharacterFilter(entry, ctx) {
+        const cf = entry && entry.characterFilter;
+        if (!cf || typeof cf !== 'object') return true;
+        const names = Array.isArray(cf.names) ? cf.names.filter(Boolean) : [];
+        const tags = Array.isArray(cf.tags) ? cf.tags.filter(Boolean) : [];
+        if (names.length === 0 && tags.length === 0) return true;
+
+        const charObj = ctx && Array.isArray(ctx.characters) ? ctx.characters[ctx.characterId] : null;
+        const charAvatar = charObj ? String(charObj.avatar || '') : '';
+        const charName = charObj ? String(charObj.name || '') : String((ctx && ctx.name2) || '');
+
+        let matched = false;
+        if (names.length > 0 && (names.includes(charAvatar) || names.includes(charName))) {
+            matched = true;
+        }
+        // isExclude === true 表示黑名单排除；false 表示白名单包含
+        return cf.isExclude ? !matched : matched;
+    }
+
+    function compileKeyMatcher(rawKey, caseSensitive, matchWholeWords, ctx) {
+        const resolved = resolveSimpleMacros(String(rawKey || '').trim(), ctx).trim();
+        if (!resolved) return null;
 
         // 支持 /pattern/flags 正则写法
-        const regexMatch = key.match(/^\/(.+)\/([gimsuy]*)$/);
+        const regexMatch = resolved.match(/^\/(.+)\/([gimsuy]*)$/);
         if (regexMatch) {
             try {
                 const flags = regexMatch[2].replace(/g/g, '');
                 const re = new RegExp(regexMatch[1], flags);
-                return { raw: key, test: (haystack) => re.test(haystack) };
+                return { raw: resolved, test: (haystack) => re.test(haystack) };
             } catch (e) {
                 return null;
             }
         }
 
         if (matchWholeWords) {
-            const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const isAsciiWord = /^[A-Za-z0-9_]+$/.test(key);
+            const escaped = resolved.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            // 仅对纯 ASCII 单词类关键词应用词边界 \b（中文等无空格语言不适用 \b）
+            const isAsciiWord = /^[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)*$/.test(resolved);
             if (isAsciiWord) {
-                const re = new RegExp(`\\b${escaped}\\b`, caseSensitive ? '' : 'i');
-                return { raw: key, test: (haystack) => re.test(haystack) };
+                const re = new RegExp(`(?:^|\\W)${escaped}(?:$|\\W)`, caseSensitive ? '' : 'i');
+                return { raw: resolved, test: (haystack) => re.test(haystack) };
             }
         }
 
         if (caseSensitive) {
-            return { raw: key, test: (haystack) => haystack.includes(key) };
+            return { raw: resolved, test: (haystack) => haystack.includes(resolved) };
         }
-        const lower = key.toLowerCase();
-        return { raw: key, test: (haystack, lowerHaystack) => lowerHaystack.includes(lower) };
+        const lower = resolved.toLowerCase();
+        return { raw: resolved, test: (haystack, lowerHaystack) => lowerHaystack.includes(lower) };
     }
 
-    function compileBookEntries(bookName, rawEntriesObj) {
+    function compileBookEntries(bookName, rawEntriesObj, globalSettings = null, ctx = null) {
         if (!rawEntriesObj || typeof rawEntriesObj !== 'object') return [];
+        const settings = globalSettings || getWorldInfoScanSettings();
+        const context = ctx || getCtx();
         const entries = Array.isArray(rawEntriesObj) ? rawEntriesObj : Object.values(rawEntriesObj);
         const compiled = [];
 
         for (const e of entries) {
             if (!e || typeof e !== 'object') continue;
             if (e.disable === true || e.enabled === false) continue;
+
+            // 🔗 向量灯条目走独立向量召回，不按普通绿灯关键词触发
+            if (e.vectorized === true) continue;
+
+            // 触发类型过滤：若显式限制了 triggers 且不含 normal，则正常对话不触发
+            if (Array.isArray(e.triggers) && e.triggers.length > 0 && !e.triggers.includes('normal')) {
+                continue;
+            }
+
+            // 角色过滤器（白名单/黑名单）
+            if (!passesCharacterFilter(e, context)) continue;
 
             const content = String(e.content || '');
             if (!content.trim()) continue;
@@ -402,14 +502,19 @@
                 ? e.keysecondary
                 : (typeof e.keysecondary === 'string' ? e.keysecondary.split(',') : []);
 
-            const caseSensitive = Boolean(e.caseSensitive);
-            const matchWholeWords = Boolean(e.matchWholeWords);
+            // 条目自身设为 null/undefined 时继承酒馆全局设置
+            const caseSensitive = (e.caseSensitive === null || e.caseSensitive === undefined)
+                ? settings.caseSensitive
+                : Boolean(e.caseSensitive);
+            const matchWholeWords = (e.matchWholeWords === null || e.matchWholeWords === undefined)
+                ? settings.matchWholeWords
+                : Boolean(e.matchWholeWords);
 
             const primaryMatchers = keysRaw
-                .map(k => compileKeyMatcher(k, caseSensitive, matchWholeWords))
+                .map(k => compileKeyMatcher(k, caseSensitive, matchWholeWords, context))
                 .filter(Boolean);
             const secondaryMatchers = secRaw
-                .map(k => compileKeyMatcher(k, caseSensitive, matchWholeWords))
+                .map(k => compileKeyMatcher(k, caseSensitive, matchWholeWords, context))
                 .filter(Boolean);
 
             const title = String(e.comment || '').trim()
@@ -419,6 +524,10 @@
             const probability = (e.useProbability && Number.isFinite(Number(e.probability)))
                 ? Math.max(0, Math.min(100, Number(e.probability)))
                 : 100;
+
+            const entryScanDepth = (e.scanDepth !== null && e.scanDepth !== undefined && e.scanDepth !== '' && Number.isFinite(Number(e.scanDepth)))
+                ? Math.max(0, Math.min(MAX_SCAN_DEPTH, Math.floor(Number(e.scanDepth))))
+                : null;
 
             compiled.push({
                 uid: e.uid ?? compiled.length,
@@ -431,8 +540,13 @@
                 selective: Boolean(e.selective),
                 selectiveLogic: Number.isFinite(Number(e.selectiveLogic)) ? Number(e.selectiveLogic) : 0,
                 probability,
+                scanDepth: entryScanDepth,
+                delayUntilRecursion: Boolean(e.delayUntilRecursion),
                 excludeRecursion: Boolean(e.excludeRecursion),
                 preventRecursion: Boolean(e.preventRecursion),
+                matchCharacterDescription: Boolean(e.matchCharacterDescription),
+                matchCharacterPersonality: Boolean(e.matchCharacterPersonality),
+                matchScenario: Boolean(e.matchScenario),
                 primaryMatchers,
                 secondaryMatchers
             });
@@ -440,11 +554,11 @@
         return compiled;
     }
 
-    async function loadBookEntries(bookName, forceRefresh = false) {
+    async function loadBookRawEntries(bookName, forceRefresh = false) {
         const now = Date.now();
-        const cached = bookCache.get(bookName);
+        const cached = bookRawCache.get(bookName);
         if (!forceRefresh && cached && (now - cached.ts) < BOOK_CACHE_TTL_MS) {
-            return cached.entries;
+            return cached.rawEntries;
         }
 
         let rawData = null;
@@ -484,9 +598,9 @@
             } catch (e) { }
         }
 
-        const compiled = rawData && rawData.entries ? compileBookEntries(bookName, rawData.entries) : [];
-        bookCache.set(bookName, { ts: now, entries: compiled });
-        return compiled;
+        const rawEntries = (rawData && rawData.entries) ? rawData.entries : null;
+        bookRawCache.set(bookName, { ts: now, rawEntries });
+        return rawEntries;
     }
 
     function matchSecondaryKeys(entry, haystack, lowerHaystack) {
@@ -518,22 +632,46 @@
     }
 
     /**
-     * 移动端安全预扫描：支持蓝灯 + 绿灯关键词 + 最多2轮递归 + 15ms 时间预算
+     * 精确预扫描：严格遵循酒馆递归开关、全局/条目扫描深度、delayUntilRecursion 与 15ms 时间预算
+     * @param {Array} allEntries - 已编译条目
+     * @param {Object} buffers - { director, draft, recentMessages: string[], charFields?: { desc, personality, scenario } }
+     * @param {Object} [scanOptions] - { scanDepth, recursive, maxRecursionSteps }
      */
-    function scanWorldInfoEntries(allEntries, buffers) {
+    function scanWorldInfoEntries(allEntries, buffers, scanOptions = null) {
         const start = nowMs();
+        const opts = scanOptions || getWorldInfoScanSettings();
+        const globalDepth = Number.isFinite(Number(opts.scanDepth)) ? Math.max(0, Math.floor(Number(opts.scanDepth))) : 2;
+        const allowRecursion = Boolean(opts.recursive);
+        const maxPasses = allowRecursion
+            ? (opts.maxRecursionSteps > 0 ? Math.min(MAX_RECURSION_PASSES, opts.maxRecursionSteps) : MAX_RECURSION_PASSES)
+            : 0;
+
         const activated = [];
         const activatedKeys = new Set(); // `${world}::${uid}`
         const remaining = [];
         let truncatedByBudget = false;
 
-        const taggedSources = [
-            { label: '导演便签', text: buffers.director || '', lower: (buffers.director || '').toLowerCase() },
-            { label: '输入框', text: buffers.draft || '', lower: (buffers.draft || '').toLowerCase() },
-            { label: '最近对话', text: buffers.recent || '', lower: (buffers.recent || '').toLowerCase() }
-        ];
-        const combinedText = taggedSources.map(s => s.text).filter(Boolean).join('\n');
-        const combinedLower = combinedText.toLowerCase();
+        const recentMsgs = Array.isArray(buffers.recentMessages)
+            ? buffers.recentMessages
+            : (buffers.recent ? [buffers.recent] : []);
+        const hasDraft = Boolean(buffers.draft && String(buffers.draft).trim());
+        const directorText = String(buffers.director || '');
+        const directorLower = directorText.toLowerCase();
+        const draftText = String(buffers.draft || '');
+        const draftLower = draftText.toLowerCase();
+        const charFields = buffers.charFields || {};
+
+        // 按深度缓存最近历史拼接结果，避免每条重复 slice/join
+        const recentByDepthCache = new Map();
+        const getRecentForDepth = (depth) => {
+            if (recentByDepthCache.has(depth)) return recentByDepthCache.get(depth);
+            // 当用户输入框有草稿时，该草稿发送后占 1 层，历史对话只取最近 (depth - 1) 层！
+            const historyCount = hasDraft ? Math.max(0, depth - 1) : depth;
+            const text = historyCount > 0 ? recentMsgs.slice(-historyCount).join('\n') : '';
+            const val = { label: '最近对话', text, lower: text.toLowerCase() };
+            recentByDepthCache.set(depth, val);
+            return val;
+        };
 
         // Pass 1：蓝灯 + 绿灯直接命中
         for (const entry of allEntries) {
@@ -560,23 +698,60 @@
 
             if (entry.primaryMatchers.length === 0) continue;
 
-            const hit = findPrimaryMatch(entry, taggedSources);
-            if (hit && matchSecondaryKeys(entry, combinedText, combinedLower)) {
-                activatedKeys.add(idKey);
-                activated.push({
-                    uid: entry.uid,
-                    world: entry.world,
-                    title: entry.title,
-                    constant: false,
-                    tokens: entry.tokens,
-                    chars: entry.chars,
-                    source: hit.source,
-                    matchedKey: hit.key,
-                    probability: entry.probability,
-                    preventRecursion: entry.preventRecursion,
-                    content: entry.content
-                });
-            } else if (!entry.excludeRecursion) {
+            // 标记了“延迟到递归触发”的条目在 Pass 1 绝不触发
+            if (entry.delayUntilRecursion) {
+                if (allowRecursion && !entry.excludeRecursion) {
+                    remaining.push(entry);
+                }
+                continue;
+            }
+
+            const effectiveDepth = entry.scanDepth !== null ? entry.scanDepth : globalDepth;
+            const sources = [];
+            if (directorText) {
+                sources.push({ label: '导演便签', text: directorText, lower: directorLower });
+            }
+            if (hasDraft && effectiveDepth > 0) {
+                sources.push({ label: '输入框', text: draftText, lower: draftLower });
+            }
+            if (effectiveDepth > 0) {
+                const recentSrc = getRecentForDepth(effectiveDepth);
+                if (recentSrc.text) sources.push(recentSrc);
+            }
+            // 可选角色卡字段匹配
+            if (entry.matchCharacterDescription && charFields.desc) {
+                sources.push({ label: '角色设定', text: charFields.desc, lower: charFields.desc.toLowerCase() });
+            }
+            if (entry.matchCharacterPersonality && charFields.personality) {
+                sources.push({ label: '角色设定', text: charFields.personality, lower: charFields.personality.toLowerCase() });
+            }
+            if (entry.matchScenario && charFields.scenario) {
+                sources.push({ label: '角色设定', text: charFields.scenario, lower: charFields.scenario.toLowerCase() });
+            }
+
+            const hit = findPrimaryMatch(entry, sources);
+            if (hit) {
+                const combinedText = sources.map(s => s.text).join('\n');
+                const combinedLower = combinedText.toLowerCase();
+                if (matchSecondaryKeys(entry, combinedText, combinedLower)) {
+                    activatedKeys.add(idKey);
+                    activated.push({
+                        uid: entry.uid,
+                        world: entry.world,
+                        title: entry.title,
+                        constant: false,
+                        tokens: entry.tokens,
+                        chars: entry.chars,
+                        source: hit.source,
+                        matchedKey: hit.key,
+                        probability: entry.probability,
+                        preventRecursion: entry.preventRecursion,
+                        content: entry.content
+                    });
+                } else if (allowRecursion && !entry.excludeRecursion) {
+                    remaining.push(entry);
+                }
+            } else if (allowRecursion && !entry.excludeRecursion) {
                 remaining.push(entry);
             }
 
@@ -586,57 +761,66 @@
             }
         }
 
-        // Pass 2：轻量递归扫描（最多 2 轮，受 15ms 时间预算硬保护）
-        let recursionSources = activated.filter(e => !e.preventRecursion).map(e => e.content);
-        let pool = remaining;
+        // Pass 2：仅当酒馆明确开启「递归扫描」时才执行！
+        if (allowRecursion && maxPasses > 0 && !truncatedByBudget) {
+            const globalRecent = getRecentForDepth(globalDepth).text;
+            const baseCombinedText = [directorText, hasDraft && globalDepth > 0 ? draftText : '', globalRecent].filter(Boolean).join('\n');
+            let recursionSources = activated.filter(e => !e.preventRecursion).map(e => e.content);
+            let pool = remaining;
 
-        for (let pass = 0; pass < MAX_RECURSION_PASSES && !truncatedByBudget; pass++) {
-            if (recursionSources.length === 0 || pool.length === 0) break;
-            const recText = recursionSources.join('\n');
-            const recLower = recText.toLowerCase();
-            const fullText = combinedText ? `${combinedText}\n${recText}` : recText;
-            const fullLower = fullText.toLowerCase();
-            const nextRecursionSources = [];
-            const nextPool = [];
+            for (let pass = 0; pass < maxPasses && !truncatedByBudget; pass++) {
+                if (recursionSources.length === 0 || pool.length === 0) break;
+                const recText = recursionSources.join('\n');
+                const recLower = recText.toLowerCase();
+                const fullText = baseCombinedText ? `${baseCombinedText}\n${recText}` : recText;
+                const fullLower = fullText.toLowerCase();
+                const nextRecursionSources = [];
+                const nextPool = [];
 
-            for (const entry of pool) {
-                if ((nowMs() - start) > SCAN_TIME_BUDGET_MS) {
-                    truncatedByBudget = true;
-                    break;
-                }
-                const hit = findPrimaryMatch(entry, [{ label: '递归触发', text: recText, lower: recLower }]);
-                if (hit && matchSecondaryKeys(entry, fullText, fullLower)) {
-                    const idKey = `${entry.world}::${entry.uid}`;
-                    if (!activatedKeys.has(idKey)) {
-                        activatedKeys.add(idKey);
-                        activated.push({
-                            uid: entry.uid,
-                            world: entry.world,
-                            title: entry.title,
-                            constant: false,
-                            tokens: entry.tokens,
-                            chars: entry.chars,
-                            source: '递归触发',
-                            matchedKey: hit.key,
-                            probability: entry.probability,
-                            preventRecursion: entry.preventRecursion,
-                            content: entry.content
-                        });
-                        if (!entry.preventRecursion) {
-                            nextRecursionSources.push(entry.content);
-                        }
+                for (const entry of pool) {
+                    if ((nowMs() - start) > SCAN_TIME_BUDGET_MS) {
+                        truncatedByBudget = true;
+                        break;
                     }
-                } else {
-                    nextPool.push(entry);
+                    const hit = findPrimaryMatch(entry, [{ label: '递归触发', text: recText, lower: recLower }]);
+                    if (hit && matchSecondaryKeys(entry, fullText, fullLower)) {
+                        const idKey = `${entry.world}::${entry.uid}`;
+                        if (!activatedKeys.has(idKey)) {
+                            activatedKeys.add(idKey);
+                            activated.push({
+                                uid: entry.uid,
+                                world: entry.world,
+                                title: entry.title,
+                                constant: false,
+                                tokens: entry.tokens,
+                                chars: entry.chars,
+                                source: '递归触发',
+                                matchedKey: hit.key,
+                                probability: entry.probability,
+                                preventRecursion: entry.preventRecursion,
+                                content: entry.content
+                            });
+                            if (!entry.preventRecursion) {
+                                nextRecursionSources.push(entry.content);
+                            }
+                        }
+                    } else {
+                        nextPool.push(entry);
+                    }
                 }
-            }
 
-            recursionSources = nextRecursionSources;
-            pool = nextPool;
+                recursionSources = nextRecursionSources;
+                pool = nextPool;
+            }
         }
 
+        // 按占用 Token 数从多到少排序
+        const sortedEntries = sortByTokensDesc(
+            activated.map(({ content, preventRecursion, ...rest }) => rest)
+        );
+
         return {
-            entries: activated.map(({ content, preventRecursion, ...rest }) => rest),
+            entries: sortedEntries,
             truncatedByBudget
         };
     }
@@ -653,12 +837,20 @@
         for (let i = 0; i < chat.length; i++) {
             const msg = chat[i];
             if (!msg) continue;
-            // 超出保留窗口的旧楼层按隐藏计算；保留窗口内跳过非插件手动隐藏的 is_system
             if (i < startIdx) continue;
             if (msg.is_system && !(msg.extra && msg.extra.gaigai_auto_hidden)) continue;
             visible.push(msg);
         }
         return visible;
+    }
+
+    function formatScanMessage(msg, includeNames) {
+        const text = extractMessageText(msg);
+        if (!text) return '';
+        if (includeNames && msg && msg.name) {
+            return `${msg.name}: ${text}`;
+        }
+        return text;
     }
 
     function estimateMemoryInjectionTokens() {
@@ -681,18 +873,22 @@
         return { tokens: estimateTokens(text), chars: text.length };
     }
 
-    function estimateColdBaseSystemTokens(ctx) {
+    function getCharacterFields(ctx) {
         const charObj = ctx && Array.isArray(ctx.characters) ? ctx.characters[ctx.characterId] : null;
-        if (!charObj) return { tokens: 0, chars: 0 };
+        if (!charObj) return { desc: '', personality: '', scenario: '', systemPrompt: '', phi: '' };
         const d = charObj.data || {};
-        const parts = [
-            charObj.description || d.description || '',
-            charObj.personality || d.personality || '',
-            charObj.scenario || d.scenario || '',
-            d.system_prompt || '',
-            d.post_history_instructions || ''
-        ].filter(Boolean);
-        const joined = parts.join('\n');
+        return {
+            desc: String(charObj.description || d.description || ''),
+            personality: String(charObj.personality || d.personality || ''),
+            scenario: String(charObj.scenario || d.scenario || ''),
+            systemPrompt: String(d.system_prompt || ''),
+            phi: String(d.post_history_instructions || '')
+        };
+    }
+
+    function estimateColdBaseSystemTokens(ctx) {
+        const f = getCharacterFields(ctx);
+        const joined = [f.desc, f.personality, f.scenario, f.systemPrompt, f.phi].filter(Boolean).join('\n');
         return { tokens: estimateTokens(joined), chars: joined.length };
     }
 
@@ -713,13 +909,17 @@
         const ctx = getCtx();
         const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
         const lastSent = getLastSentSnapshot();
+        const scanSettings = getWorldInfoScanSettings();
 
-        // 1. 获取启用世界书并加载缓存条目
+        // 1. 获取启用世界书并按当前实时设置编译条目
         const activeBooks = getActiveWorldbooks();
         const allEntries = [];
         for (const book of activeBooks) {
-            const entries = await loadBookEntries(book.name, forceRefreshBooks);
-            if (entries.length) allEntries.push(...entries);
+            const rawEntries = await loadBookRawEntries(book.name, forceRefreshBooks);
+            if (rawEntries) {
+                const compiled = compileBookEntries(book.name, rawEntries, scanSettings, ctx);
+                if (compiled.length) allEntries.push(...compiled);
+            }
         }
 
         // 2. 计算可见对话楼层 & 扫描窗口
@@ -729,10 +929,10 @@
         const historyTokens = estimateTokens(historyJoined);
         const historyChars = historyJoined.length;
 
-        const scanDepth = getScanDepth();
-        const recentForScan = scanDepth > 0
-            ? visibleHistoryTexts.slice(-scanDepth).join('\n')
-            : '';
+        const recentScanMessages = visibleMsgs
+            .slice(-MAX_SCAN_DEPTH)
+            .map(m => formatScanMessage(m, scanSettings.includeNames))
+            .filter(Boolean);
 
         // 3. 读取输入框草稿 & 导演便签草稿
         const draftUserText = options.draftUserText !== undefined
@@ -748,22 +948,37 @@
         const draftUserTokens = estimateTokens(draftUserText);
         const draftDirectorTokens = estimateTokens(directorFormatted);
 
-        // 4. 预扫描世界书蓝灯 + 绿灯条目
+        // 4. 预扫描世界书蓝灯 + 绿灯条目（严格遵循酒馆的递归开关与扫描深度）
+        const charFields = getCharacterFields(ctx);
         const scanResult = scanWorldInfoEntries(allEntries, {
             director: directorFormatted || directorRaw,
             draft: draftUserText,
-            recent: recentForScan
-        });
+            recentMessages: recentScanMessages,
+            charFields
+        }, scanSettings);
+
         const predictedEntries = scanResult.entries;
         const blueCount = predictedEntries.filter(e => e.constant).length;
         const greenCount = predictedEntries.length - blueCount;
         const predictedWorldTokens = predictedEntries.reduce((sum, e) => sum + e.tokens, 0);
         const predictedWorldChars = predictedEntries.reduce((sum, e) => sum + e.chars, 0);
 
+        // 汇总每本世界书占用的 Token，并按 Token 从多到少排序
+        const bookTokensMap = new Map();
+        for (const entry of predictedEntries) {
+            bookTokensMap.set(entry.world, (bookTokensMap.get(entry.world) || 0) + entry.tokens);
+        }
+        const sortedActiveBooks = sortByTokensDesc(
+            activeBooks.map(b => ({
+                ...b,
+                tokens: bookTokensMap.get(b.name) || 0
+            }))
+        );
+
         // 5. 计算记忆表格/总结 Token
         const memoryStat = estimateMemoryInjectionTokens();
 
-        // 6. 基础系统/预设基线：有实测时用实测反推静态基线（极准），首轮未发过则按角色卡估算
+        // 6. 基础系统/预设基线
         let baseSystemTokens = 0;
         let baseSystemChars = 0;
         let hasCalibratedBaseline = false;
@@ -790,19 +1005,17 @@
             + draftUserText.length
             + directorFormatted.length;
 
-        const maxContext = getMaxContext();
         const deltaTokens = (lastSent && lastSent.hasData) ? (totalTokens - lastSent.totalTokens) : null;
 
         lastPrediction = {
             timestamp: Date.now(),
             totalTokens,
             totalChars,
-            maxContext,
-            usagePct: maxContext > 0 ? Math.round((totalTokens / maxContext) * 1000) / 10 : null,
             deltaTokens,
             hasCalibratedBaseline,
             visibleFloors: visibleMsgs.length,
             totalFloors: chat.length,
+            scanSettings,
             breakdown: {
                 baseSystem: baseSystemTokens,
                 worldInfo: predictedWorldTokens,
@@ -810,7 +1023,7 @@
                 history: historyTokens,
                 draft: draftUserTokens + draftDirectorTokens
             },
-            activeBooks,
+            activeBooks: sortedActiveBooks,
             predictedEntries,
             blueCount,
             greenCount,
@@ -824,9 +1037,9 @@
 
     function invalidateBookCache(bookName = null) {
         if (bookName) {
-            bookCache.delete(bookName);
+            bookRawCache.delete(bookName);
         } else {
-            bookCache.clear();
+            bookRawCache.clear();
         }
     }
 
@@ -836,7 +1049,7 @@
         lastPrediction = null;
         clearedRequestRef = window.Gaigai.lastRequestData || null;
         exactTokenJobId++;
-        bookCache.clear();
+        bookRawCache.clear();
     }
 
     function notifyUIUpdated() {
@@ -892,9 +1105,8 @@
         init,
         estimateTokens,
         formatTokenCount,
-        formatCharCount,
         formatDeltaTokens,
-        getMaxContext,
+        getWorldInfoScanSettings,
         getActiveWorldbooks,
         getLastSentSnapshot,
         getLastPrediction: () => lastPrediction,

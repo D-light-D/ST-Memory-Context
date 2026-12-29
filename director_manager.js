@@ -973,19 +973,6 @@
         sendTextareaBound = true;
     }
 
-    function buildUsageBarHtml(usagePct, maxContext) {
-        if (usagePct === null || !maxContext) return '';
-        const clamped = Math.max(0, Math.min(100, usagePct));
-        const levelClass = clamped >= 90 ? 'is-danger' : (clamped >= 75 ? 'is-warn' : '');
-        return `
-        <div class="gg-stat-progress">
-            <div class="gg-stat-progress-track">
-                <div class="gg-stat-progress-fill ${levelClass}" style="width:${clamped}%;"></div>
-            </div>
-            <span class="gg-stat-progress-text ${levelClass}">${clamped.toFixed(1)}% / ${window.Gaigai.StatusPreview.formatTokenCount(maxContext)}</span>
-        </div>`;
-    }
-
     function buildEntriesListHtml(entries, isPredicted) {
         const sp = window.Gaigai.StatusPreview;
         if (!Array.isArray(entries) || entries.length === 0) {
@@ -1007,7 +994,7 @@
                 <span class="gg-stat-entry-book">${escHtml(item.world)}</span>
                 <span class="gg-stat-pill ${srcClass}">${escHtml(item.source)}</span>
                 ${probBadge}
-                <span class="gg-stat-entry-tk">${sp.formatTokenCount(item.tokens)} TK</span>
+                <span class="gg-stat-entry-tk">${sp.formatTokenCount(item.tokens)}</span>
             </div>`;
         }).join('');
     }
@@ -1042,10 +1029,9 @@
             if (bd.vector > 0) parts.push(`向量 ${fmtTk(bd.vector)}`);
             sentBodyHtml = `
                 <div class="gg-stat-card-num-row">
-                    <span class="gg-stat-big-num">${fmtTk(lastSent.totalTokens)} <small>TK</small></span>
+                    <span class="gg-stat-big-num">${fmtTk(lastSent.totalTokens)}</span>
                     <span class="gg-stat-tag">${lastSent.exactTokens ? '实测精确' : '实测估算'}</span>
                 </div>
-                ${buildUsageBarHtml(lastSent.usagePct, lastSent.maxContext)}
                 <div class="gg-stat-sub">${parts.join(' · ')}</div>
                 <div class="gg-stat-card-ft">
                     <span>🔵 ${lastSent.blueCount} · 🟢 ${lastSent.greenCount}</span>
@@ -1075,21 +1061,20 @@
 
         const predBodyHtml = `
             <div class="gg-stat-card-num-row">
-                <span class="gg-stat-big-num">~${fmtTk(pred.totalTokens)} <small>TK</small></span>
+                <span class="gg-stat-big-num">~${fmtTk(pred.totalTokens)}</span>
                 ${deltaStr ? `<span class="gg-stat-delta ${deltaClass}">${escHtml(deltaStr)}</span>` : ''}
                 ${!pred.hasCalibratedBaseline ? '<span class="gg-stat-tag" title="首轮尚未发送过，不含预设模板静态Token">不含预设基线</span>' : ''}
             </div>
-            ${buildUsageBarHtml(pred.usagePct, pred.maxContext)}
             <div class="gg-stat-sub">${predParts.join(' · ')}</div>
             <div class="gg-stat-card-ft">
                 <span>🔵 ${pred.blueCount} · 🟢 ${pred.greenCount}${pred.truncatedByBudget ? ' · ⚡已限流' : ''}</span>
                 <span>留 ${pred.visibleFloors}/${pred.totalFloors} 楼</span>
             </div>`;
 
-        // 已启用世界书列表
+        // 已启用世界书列表（已按占用 Token 从多到少排序）
         const booksHtml = pred.activeBooks.length > 0
             ? pred.activeBooks.map(b =>
-                `<span class="gg-stat-book-pill"><span class="gg-stat-book-src">${escHtml(b.sources.join('/'))}</span>${escHtml(b.name)}</span>`
+                `<span class="gg-stat-book-pill"><span class="gg-stat-book-src">${escHtml(b.sources.join('/'))}</span><span class="gg-stat-book-name">${escHtml(b.name)}</span><span class="gg-stat-book-tk">${fmtTk(b.tokens)}</span></span>`
             ).join('')
             : '<span class="gg-stat-empty-inline">当前未启用世界书</span>';
 
@@ -1340,12 +1325,9 @@
         const lastSent = sp && typeof sp.getLastSentSnapshot === 'function' ? sp.getLastSentSnapshot() : null;
         const $hdToken = $bar.find('#gg-dir-hd-token');
         if (isCollapsed && lastSent && lastSent.hasData) {
-            const pct = lastSent.usagePct;
-            const warnCls = pct !== null ? (pct >= 90 ? 'is-danger' : (pct >= 75 ? 'is-warn' : '')) : '';
             $hdToken
                 .removeClass('is-warn is-danger')
-                .addClass(warnCls)
-                .text(`${sp.formatTokenCount(lastSent.totalTokens)} TK`)
+                .text(sp.formatTokenCount(lastSent.totalTokens))
                 .show();
         } else {
             $hdToken.hide();

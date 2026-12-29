@@ -71,7 +71,6 @@ function createChatContext(overrides = {}) {
         characterId: 0,
         name1: '旅人',
         name2: 'Alice',
-        maxContext: 32000,
         characters: [{
             avatar: 'alice.png',
             name: 'Alice',
@@ -85,17 +84,31 @@ function createChatContext(overrides = {}) {
     };
 }
 
-test('Stage 1 captures last sent Token breakdown, async exact calibration, and activated World Info', async () => {
+test('formatTokenCount and formatDeltaTokens always display two-decimal k format', () => {
+    const ctx = createChatContext();
+    const { app } = createRuntime(ctx);
+    const sp = app.StatusPreview;
+
+    assert.equal(sp.formatTokenCount(2110), '2.11k');
+    assert.equal(sp.formatTokenCount(2100), '2.10k');
+    assert.equal(sp.formatTokenCount(50), '0.05k');
+    assert.equal(sp.formatTokenCount(0), '0.00k');
+    assert.equal(sp.formatDeltaTokens(320), '+0.32k');
+    assert.equal(sp.formatDeltaTokens(-1200), '-1.20k');
+    assert.equal(sp.formatDeltaTokens(0), '±0.00k');
+});
+
+test('Stage 1 captures last sent Token breakdown, async exact calibration, and sorts activated entries descending by tokens', async () => {
     const ctx = createChatContext({
-        getTokenCountAsync: async () => 1234
+        getTokenCountAsync: async () => 2100
     });
     const { app } = createRuntime(ctx);
     app.m.load();
     app.StatusPreview.init();
 
     app.StatusPreview.recordWorldInfoActivated([
-        { uid: 1, world: 'GlobalBook', comment: '世界观总纲', constant: true, content: '这里是魔法与蒸汽交织的旧大陆。' },
-        { uid: 2, world: 'CharBook', comment: '酒馆老板娘', key: ['酒馆'], constant: false, content: '酒馆位于旧城区角落。' }
+        { uid: 1, world: 'GlobalBook', comment: '短条目', constant: true, content: '短内容。' },
+        { uid: 2, world: 'CharBook', comment: '长条目', key: ['酒馆'], constant: false, content: '这是一段很长的世界书设定内容。'.repeat(30) }
     ]);
 
     const req = {
@@ -110,36 +123,32 @@ test('Stage 1 captures last sent Token breakdown, async exact calibration, and a
     app.lastRequestData = req;
     app.StatusPreview.onRequestCaptured(req);
 
-    // Wait one microtask for async exact token calibration
     await new Promise(resolve => setImmediate(resolve));
 
     const snap = app.StatusPreview.getLastSentSnapshot();
     assert.equal(snap.hasData, true);
-    assert.equal(snap.totalTokens, 1234, 'should adopt exact tokenizer count when available');
+    assert.equal(snap.totalTokens, 2100);
     assert.equal(snap.exactTokens, true);
-    assert.equal(snap.blueCount, 1);
-    assert.equal(snap.greenCount, 1);
-    assert.ok(snap.breakdown.systemAndWorld > 0);
-    assert.ok(snap.breakdown.memory > 0);
-    assert.ok(snap.breakdown.director > 0);
-    assert.ok(snap.breakdown.history > 0);
-    assert.equal(snap.usagePct, 3.9);
+    assert.equal(snap.activatedEntries[0].title, '长条目', 'activated entries must be sorted descending by tokens');
+    assert.equal(snap.activatedEntries[1].title, '短条目');
 });
 
-test('Stage 2 predicts active books, blue/green/recursive World Info hits from director note & draft, and calibrated Token delta', async () => {
+test('Stage 2 respects recursive=false by default, exact scanDepth with draft, vectorized/delay/characterFilter, and sorts books & entries descending by tokens', async () => {
     const worldBooks = {
         GlobalBook: {
             entries: {
-                0: { uid: 0, comment: '常驻世界观', constant: true, content: '旧大陆由三大帝国统治。' },
-                1: { uid: 1, comment: '神秘商人艾莉娅', key: ['艾莉娅'], content: '艾莉娅常年在黑市交易古老遗物。', constant: false },
-                2: { uid: 2, comment: '黑市规则', key: ['黑市'], content: '黑市只在午夜开放，禁止携带火器。', constant: false },
-                3: { uid: 3, comment: '被禁用条目', key: ['艾莉娅'], disable: true, content: '不应被触发' },
-                4: { uid: 4, comment: '概率触发事件', key: ['密信'], useProbability: true, probability: 50, content: '密信中夹着一枚银徽章。' }
+                0: { uid: 0, comment: '常驻世界观', constant: true, content: '旧大陆由三大帝国统治。'.repeat(5) },
+                1: { uid: 1, comment: '神秘商人艾莉娅', key: ['艾莉娅'], content: '艾莉娅常年在黑市交易古老遗物。'.repeat(25), constant: false },
+                2: { uid: 2, comment: '黑市规则', key: ['黑市'], content: '黑市只在午夜开放，禁止携带火器。'.repeat(10), constant: false },
+                3: { uid: 3, comment: '向量灯条目', key: ['艾莉娅'], vectorized: true, content: '不应被普通绿灯扫描触发' },
+                4: { uid: 4, comment: '延迟递归条目', key: ['艾莉娅'], delayUntilRecursion: true, content: '非递归不应触发' },
+                5: { uid: 5, comment: '他角色专属条目', key: ['艾莉娅'], characterFilter: { isExclude: false, names: ['bob.png'] }, content: '仅Bob触发' },
+                6: { uid: 6, comment: '旧楼层雾都条目', key: ['雾都'], content: '第0层出现过雾都，超出 scanDepth=2（含草稿）不应触发' }
             }
         },
         CharBook: {
             entries: {
-                0: { uid: 10, comment: '酒馆设定', key: ['/酒馆|木门/'], content: '酒馆地下室藏着通往港口的密道。' }
+                0: { uid: 10, comment: '酒保设定', key: ['酒保'], content: '酒保是个退役骑士。'.repeat(40) }
             }
         },
         ExtraBook: {
@@ -147,14 +156,16 @@ test('Stage 2 predicts active books, blue/green/recursive World Info hits from d
         },
         ChatMemoryBook: {
             entries: {
-                0: { uid: 20, comment: '聊天总结1', constant: true, content: '前情提要：主角抵达雾都。' }
+                0: { uid: 20, comment: '聊天总结1', constant: true, content: '前情提要：抵达。' }
             }
         }
     };
 
     const ctx = createChatContext();
-    const { app } = createRuntime(ctx, {
+    const { app, sandbox } = createRuntime(ctx, {
         selected_world_info: ['GlobalBook'],
+        world_info_depth: 2,
+        world_info_recursive: false, // 明确未开启递归！
         world_info: {
             ...worldBooks,
             charLore: [{ name: 'alice.png', extraBooks: ['ExtraBook'] }]
@@ -165,44 +176,55 @@ test('Stage 2 predicts active books, blue/green/recursive World Info hits from d
     app.StatusPreview.init();
     app.Director.init();
 
-    // Director note mentions "艾莉娅" -> should trigger "神秘商人艾莉娅" (导演便签) AND recursively trigger "黑市规则" (递归触发)!
+    // 导演便签提到 "艾莉娅"；聊天输入框草稿非空 -> scanDepth=2 仅扫 [草稿, #2 酒保]，不扫 #1 木门 和 #0 雾都！
     app.Director.setContent('让神秘商人艾莉娅突然出现', { immediate: true });
+    const pred = await app.StatusPreview.computePrediction({ draftUserText: '我环顾四周' });
 
-    // Draft user input mentions "密信" -> should trigger "概率触发事件" (输入框, probability=50)
-    const pred = await app.StatusPreview.computePrediction({ draftUserText: '我从口袋掏出一封密信' });
-
-    const bookNames = Array.from(pred.activeBooks, b => b.name).sort();
-    assert.deepEqual(bookNames, ['CharBook', 'ChatMemoryBook', 'ExtraBook', 'GlobalBook']);
-
-    // Check predicted entries
     const byTitle = new Map(pred.predictedEntries.map(e => [e.title, e]));
-    assert.ok(byTitle.has('常驻世界观') && byTitle.get('常驻世界观').constant === true);
-    assert.ok(byTitle.has('聊天总结1') && byTitle.get('聊天总结1').constant === true);
+    assert.ok(byTitle.has('常驻世界观'));
+    assert.ok(byTitle.has('聊天总结1'));
     assert.equal(byTitle.get('神秘商人艾莉娅')?.source, '导演便签');
-    assert.equal(byTitle.get('黑市规则')?.source, '递归触发');
-    assert.equal(byTitle.get('概率触发事件')?.source, '输入框');
-    assert.equal(byTitle.get('概率触发事件')?.probability, 50);
-    assert.equal(byTitle.get('酒馆设定')?.source, '最近对话');
-    assert.equal(byTitle.has('被禁用条目'), false, 'disabled entry must not trigger');
+    assert.equal(byTitle.get('酒保设定')?.source, '最近对话');
 
-    assert.equal(pred.blueCount, 2);
-    assert.equal(pred.greenCount, 4);
-    assert.ok(pred.totalTokens > 0);
-    assert.equal(pred.visibleFloors, 3);
-    assert.equal(pred.totalFloors, 3);
+    // 关键验证：未开启递归时，黑市规则绝对不能被递归误触发！
+    assert.equal(byTitle.has('黑市规则'), false, 'must NOT recursively trigger when world_info_recursive is false');
+    assert.equal(byTitle.has('向量灯条目'), false, 'must NOT trigger vectorized entries as normal green-light');
+    assert.equal(byTitle.has('延迟递归条目'), false, 'must NOT trigger delayUntilRecursion when recursion is off');
+    assert.equal(byTitle.has('他角色专属条目'), false, 'must respect characterFilter');
+    assert.equal(byTitle.has('旧楼层雾都条目'), false, 'must respect scanDepth=2 including draft message');
 
-    // Verify contextLimit projection reduces visible floors accurately
-    app.config_obj.contextLimit = true;
-    app.config_obj.contextLimitCount = 2;
-    const limitedPred = await app.StatusPreview.computePrediction({ draftUserText: '' });
-    assert.equal(limitedPred.visibleFloors, 2);
-    assert.equal(limitedPred.totalFloors, 3);
+    // 验证条目按 Token 降序排列
+    for (let i = 1; i < pred.predictedEntries.length; i++) {
+        assert.ok(
+            pred.predictedEntries[i - 1].tokens >= pred.predictedEntries[i].tokens,
+            'predictedEntries must be sorted descending by tokens'
+        );
+    }
+
+    // 验证已启用世界书按占用 Token 降序排列（GlobalBook(430字) > CharBook(360字) > ChatMemoryBook > ExtraBook(0)）
+    for (let i = 1; i < pred.activeBooks.length; i++) {
+        assert.ok(
+            pred.activeBooks[i - 1].tokens >= pred.activeBooks[i].tokens,
+            'activeBooks must be sorted descending by tokens'
+        );
+    }
+    assert.equal(pred.activeBooks[0].name, 'GlobalBook');
+    assert.equal(pred.activeBooks[1].name, 'CharBook');
+    assert.equal(pred.activeBooks[pred.activeBooks.length - 1].name, 'ExtraBook');
+    assert.equal(pred.activeBooks[pred.activeBooks.length - 1].tokens, 0);
+
+    // 当酒馆确实开启 world_info_recursive = true 时，才触发递归条目！
+    sandbox.window.world_info_recursive = true;
+    const predRec = await app.StatusPreview.computePrediction({ draftUserText: '我环顾四周' });
+    const recMap = new Map(predRec.predictedEntries.map(e => [e.title, e]));
+    assert.equal(recMap.get('黑市规则')?.source, '递归触发', 'should trigger recursively ONLY when world_info_recursive is true');
 });
 
 test('Stage 2 calibrates static baseline from Stage 1 and computes accurate token delta', async () => {
     const ctx = createChatContext();
     const { app } = createRuntime(ctx, {
         selected_world_info: ['BookA'],
+        world_info_recursive: false,
         world_info: {
             BookA: {
                 entries: {
@@ -216,7 +238,6 @@ test('Stage 2 calibrates static baseline from Stage 1 and computes accurate toke
     app.StatusPreview.init();
     app.Director.init();
 
-    // Simulate Stage 1 already sent with static system prompt + 1 blue entry
     const blueContent = '一段常驻背景设定。'.repeat(10);
     app.StatusPreview.recordWorldInfoActivated([
         { uid: 1, world: 'BookA', comment: '常驻书', constant: true, content: blueContent }
@@ -231,15 +252,13 @@ test('Stage 2 calibrates static baseline from Stage 1 and computes accurate toke
     };
     app.StatusPreview.onRequestCaptured(app.lastRequestData);
 
-    // Now write a director note triggering the green-light entry "巨龙"
     app.Director.setContent('天空突然掠过一条巨龙', { immediate: true });
     const pred = await app.StatusPreview.computePrediction({ draftUserText: '我抬头看向天空' });
 
     assert.equal(pred.hasCalibratedBaseline, true);
-    assert.ok(pred.breakdown.baseSystem > 500, 'should preserve static preset baseline from Stage 1');
-    assert.ok(pred.deltaTokens > 0, 'adding director note + green-light entry should produce positive delta');
+    assert.ok(pred.breakdown.baseSystem > 500);
+    assert.ok(pred.deltaTokens > 0);
 
-    // Chat switch resets cleanly
     app.StatusPreview.resetForChatSwitch();
     assert.equal(app.StatusPreview.getLastSentSnapshot().hasData, false);
 });

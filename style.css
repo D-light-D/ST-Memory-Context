@@ -3496,51 +3496,6 @@ th.g-col-ops {
     color: #10b981;
 }
 
-.gg-stat-progress {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.gg-stat-progress-track {
-    flex: 1;
-    height: 5px;
-    border-radius: 999px;
-    background: rgba(148, 163, 184, 0.22);
-    overflow: hidden;
-}
-
-.gg-stat-progress-fill {
-    height: 100%;
-    border-radius: 999px;
-    background: #60a5fa;
-    transition: width 0.2s ease;
-}
-
-.gg-stat-progress-fill.is-warn {
-    background: #f59e0b;
-}
-
-.gg-stat-progress-fill.is-danger {
-    background: #ef4444;
-}
-
-.gg-stat-progress-text {
-    font-size: 10.5px;
-    opacity: 0.8;
-    white-space: nowrap;
-}
-
-.gg-stat-progress-text.is-warn {
-    color: #f59e0b;
-    opacity: 1;
-}
-
-.gg-stat-progress-text.is-danger {
-    color: #f87171;
-    opacity: 1;
-}
-
 .gg-stat-sub {
     font-size: 10.5px;
     opacity: 0.74;
@@ -3601,6 +3556,19 @@ th.g-col-ops {
     border-radius: 4px;
     background: rgba(59, 130, 246, 0.22);
     color: #93c5fd;
+    flex-shrink: 0;
+}
+
+.gg-stat-book-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gg-stat-book-tk {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    opacity: 0.78;
     flex-shrink: 0;
 }
 
