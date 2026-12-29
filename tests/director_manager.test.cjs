@@ -338,3 +338,122 @@ test('director notes are isolated per chat and survive page reload', () => {
     assert.equal(rt2.app.Director.getState().mode, 'persistent');
     assert.ok(ctxA.extensionPrompts.gg_director_note, 'extension prompt restored on reload');
 });
+
+test('scenario: at floor 10 (#9 user, #10 AI), entering a once note and clicking Regenerate/Swipe takes effect and clears on floor 11', () => {
+    const chat = [];
+    for (let i = 0; i <= 10; i++) {
+        chat.push({ is_user: i % 2 === 1, mes: `floor ${i}` });
+    }
+    // #9 is user, #10 is AI
+    assert.equal(chat[9].is_user, true);
+    assert.equal(chat[10].is_user, false);
+
+    const ctx = createChatContext('Chat10', chat);
+    const { app } = createRuntime(ctx);
+    app.m.load();
+    app.Director.init();
+
+    // User enters a once director note AFTER floor 10 is already rendered
+    app.Director.setMode('once');
+    app.Director.setContent('让神秘商人艾莉娅突然推门而入', { immediate: true });
+    assert.equal(app.Director.isActive(), true);
+    assert.equal(ctx.extensionPrompts.gg_director_note.scan, true);
+
+    // Regenerate: ST pops #10 AI first, fires MESSAGE_DELETED, then GENERATION_STARTED('regenerate')
+    ctx.chat.pop();
+    app.Director.onHistoryMutated();
+    app.Director.onBeforeGenerate('regenerate', {}, false);
+
+    assert.equal(app.Director.getState().armedFloor, 9);
+    assert.equal(app.Director.getState().armedCompleted, false);
+    assert.ok(ctx.extensionPrompts.gg_director_note, 'director note must be active during Regenerate');
+
+    // AI outputs new #10
+    ctx.chat.push({ is_user: false, mes: '门突然被推开，艾莉娅走了进来。' });
+    app.Director.onCharacterMessageRendered(10);
+    assert.equal(app.Director.getState().armedCompleted, true);
+    assert.equal(app.Director.getState().armedReplyIndex, 10);
+
+    // User clicks Swipe on #10 -> STILL active
+    app.Director.onBeforeGenerate('swipe', {}, false);
+    assert.ok(ctx.extensionPrompts.gg_director_note, 'director note must stay active on Swipe');
+    app.Director.onCharacterMessageRendered(10);
+
+    // User sends #11 user -> automatically consumed BEFORE World Info scan
+    ctx.chat.push({ is_user: true, mes: '我惊讶地看向来人' });
+    app.Director.onUserMessageSent();
+    assert.equal(app.Director.getState().content, '');
+    assert.equal(ctx.extensionPrompts.gg_director_note, undefined);
+});
+
+test('scenario: empty-send / group next-character consumes once note, while manual delete or API abort preserves it', () => {
+    const ctx = createChatContext('ChatEdge', [
+        { is_user: false, mes: '开场白' },
+        { is_user: true, mes: '玩家发言' }
+    ]);
+    const { app } = createRuntime(ctx);
+    app.m.load();
+    app.Director.init();
+
+    // 1. API failure / Stop generation (AI never renders) -> empty-send retry keeps note
+    app.Director.setMode('once');
+    app.Director.setContent('发生突发停电', { immediate: true });
+    app.Director.onBeforeGenerate('normal', {}, false);
+    assert.equal(app.Director.getState().armedCompleted, false);
+    // Retry via empty send after failure
+    app.Director.onBeforeGenerate('normal', {}, false);
+    assert.equal(app.Director.getState().content, '发生突发停电', 'failed generation must preserve once note');
+
+    // 2. AI completes reply #2
+    ctx.chat.push({ is_user: false, mes: '灯光瞬间熄灭。' });
+    app.Director.onCharacterMessageRendered(2);
+    assert.equal(app.Director.getState().armedCompleted, true);
+
+    // 3. User manually deletes AI reply #2 and hits empty send -> note preserved!
+    ctx.chat.pop();
+    app.Director.onHistoryMutated();
+    assert.equal(app.Director.getState().armedCompleted, false);
+    app.Director.onBeforeGenerate('normal', {}, false);
+    assert.equal(app.Director.getState().content, '发生突发停电', 'manual delete + regenerate must preserve once note');
+
+    // 4. AI completes reply #2 again, then user hits empty send (new AI floor #3) -> consumed!
+    ctx.chat.push({ is_user: false, mes: '灯光再次熄灭。' });
+    app.Director.onCharacterMessageRendered(2);
+    app.Director.onBeforeGenerate('normal', {}, false);
+    assert.equal(app.Director.getState().content, '', 'empty-send next AI turn must consume once note');
+    assert.equal(ctx.extensionPrompts.gg_director_note, undefined);
+});
+
+test('scenario: impersonate does not arm or consume once note, and dynamic ST macros do not double-inject', async () => {
+    const ctx = createChatContext('ChatImp', [
+        { is_user: false, mes: '开场白' },
+        { is_user: true, mes: '上一轮用户发言' },
+        { is_user: false, mes: '上一轮AI回复' }
+    ]);
+    const { app } = createRuntime(ctx);
+    app.m.load();
+    app.Director.init();
+
+    // User types a once note, then clicks Impersonate to help draft next user message
+    app.Director.setMode('once');
+    app.Director.setContent('天气变为{{random::暴雨::大雪}}', { immediate: true });
+    app.Director.onBeforeGenerate('impersonate', {}, false);
+    assert.equal(app.Director.getState().armedFloor, null, 'impersonate must NOT arm on previous user floor');
+
+    // Now user actually sends the new user message #3
+    ctx.chat.push({ is_user: true, mes: '代写后的用户消息' });
+    app.Director.onUserMessageSent();
+    assert.equal(app.Director.getState().content, '天气变为{{random::暴雨::大雪}}', 'once note must survive impersonate');
+
+    // ST expands {{random::暴雨::大雪}} -> "暴雨" when injecting setExtensionPrompt into ev.chat
+    const evDynamic = {
+        chat: [
+            { role: 'system', content: '基础人设' },
+            { role: 'system', content: '【导演便签】\n天气变为暴雨\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）' },
+            { role: 'user', content: '代写后的用户消息' }
+        ]
+    };
+    await app.opmt(evDynamic);
+    const dirMsgs = evDynamic.chat.filter(m => String(m.content || '').includes('【导演便签】'));
+    assert.equal(dirMsgs.length, 1, 'expanded dynamic macro from setExtensionPrompt must NOT trigger duplicate fallback injection');
+});

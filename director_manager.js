@@ -36,6 +36,8 @@
             content: '',
             armedFloor: null,
             armedUserSig: null,
+            armedCompleted: false,
+            armedReplyIndex: null,
             updatedAt: 0,
             history: []
         };
@@ -146,6 +148,8 @@
         base.content = typeof raw.content === 'string' ? raw.content : '';
         base.armedFloor = Number.isInteger(raw.armedFloor) ? raw.armedFloor : null;
         base.armedUserSig = typeof raw.armedUserSig === 'string' ? raw.armedUserSig : null;
+        base.armedCompleted = Boolean(raw.armedCompleted);
+        base.armedReplyIndex = Number.isInteger(raw.armedReplyIndex) ? raw.armedReplyIndex : null;
         base.updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0;
         if (Array.isArray(raw.history)) {
             base.history = raw.history
@@ -162,6 +166,8 @@
         if (!base.content.trim()) {
             base.armedFloor = null;
             base.armedUserSig = null;
+            base.armedCompleted = false;
+            base.armedReplyIndex = null;
         }
         return base;
     }
@@ -263,6 +269,11 @@
             if (!lastUser || lastUser.index < state.armedFloor) {
                 state.armedFloor = null;
                 state.armedUserSig = null;
+                state.armedCompleted = false;
+                state.armedReplyIndex = null;
+            } else if (state.armedReplyIndex !== null && ctx.chat.length <= state.armedReplyIndex) {
+                state.armedCompleted = false;
+                state.armedReplyIndex = null;
             }
         }
 
@@ -455,6 +466,8 @@
         state.content = '';
         state.armedFloor = null;
         state.armedUserSig = null;
+        state.armedCompleted = false;
+        state.armedReplyIndex = null;
         clearExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -484,7 +497,8 @@
     }
 
     function onBeforeGenerate(type, options, dryRun) {
-        if (dryRun || type === 'quiet' || window.isSummarizing) return;
+        // 忽略演练、后台静默生成、总结任务以及代写用户输入(impersonate)，避免误上膛或误消费
+        if (dryRun || type === 'quiet' || type === 'impersonate' || window.isSummarizing) return;
         const cfg = getConfig();
         if (cfg.masterSwitch === false) {
             clearExtensionPrompt();
@@ -501,22 +515,33 @@
             const ctx = getCtx();
             const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
             const lastUser = getLastUserInfo(chat);
+            const isSameTurnRetry = type === 'swipe' || type === 'regenerate' || type === 'continue';
 
             if (state.armedFloor !== null) {
+                // 1. 用户发了新楼层消息 -> 立刻消费上一轮单轮便签（赶在世界书扫描前）
                 if (lastUser && lastUser.index > state.armedFloor) {
-                    // 用户推进到了新一轮，立即消费上一轮的单轮便签（赶在 checkWorldInfo 之前）
                     consumeOnceNote('next_turn');
                     return;
                 }
-                // 同一轮的 Swipe / Regenerate / Continue：继续保留单轮便签
+                // 2. 上一轮 AI 已完成回复，且本次不是重试/Swipe/继续，而是空发送让 AI 续演新楼层或群聊下一角色发言 -> 消费上一轮单轮便签
+                if (!isSameTurnRetry && state.armedCompleted) {
+                    consumeOnceNote('next_ai_turn');
+                    return;
+                }
+                // 3. 同一轮的 Swipe / Regenerate / Continue，或上一轮 API 报错未生成完成后的重试 -> 保留单轮便签
+                if (type === 'regenerate' || type === 'swipe') {
+                    state.armedCompleted = false;
+                }
                 syncExtensionPrompt();
                 refreshUI();
                 return;
             }
 
-            // 首次为本轮上膛，绑定当前最后一条用户消息楼层，并记录到历史指令
+            // 首次为本轮上膛：绑定当前最后一条用户消息楼层（若尚无用户消息则绑定当前末尾楼层），并记录到历史指令
             state.armedFloor = lastUser ? lastUser.index : Math.max(0, chat.length - 1);
             state.armedUserSig = lastUser ? lastUser.sig : null;
+            state.armedCompleted = false;
+            state.armedReplyIndex = null;
             pushHistory(trimmed, 'once');
             persistState(false);
             syncExtensionPrompt();
@@ -531,19 +556,21 @@
         refreshUI();
     }
 
-    function onCharacterMessageRendered() {
+    function onCharacterMessageRendered(messageId) {
         if (window.isSummarizing) return;
         const trimmed = String(state.content || '').trim();
-        if (state.mode === 'once' && trimmed && state.armedFloor === null) {
+        if (state.mode === 'once' && trimmed) {
             const ctx = getCtx();
             const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
             const lastUser = getLastUserInfo(chat);
-            if (lastUser) {
-                state.armedFloor = lastUser.index;
-                state.armedUserSig = lastUser.sig;
+            if (state.armedFloor === null) {
+                state.armedFloor = lastUser ? lastUser.index : Math.max(0, chat.length - 2);
+                state.armedUserSig = lastUser ? lastUser.sig : null;
                 pushHistory(trimmed, 'once');
-                persistState(false);
             }
+            state.armedCompleted = true;
+            state.armedReplyIndex = Number.isInteger(messageId) ? messageId : Math.max(0, chat.length - 1);
+            persistState(false);
         }
         refreshUI();
     }
@@ -556,6 +583,14 @@
             if (!lastUser || lastUser.index < state.armedFloor) {
                 state.armedFloor = null;
                 state.armedUserSig = null;
+                state.armedCompleted = false;
+                state.armedReplyIndex = null;
+                persistState(false);
+                syncExtensionPrompt();
+            } else if (state.armedReplyIndex !== null && ctx.chat.length <= state.armedReplyIndex) {
+                // 用户手动删掉了刚生成的 AI 回复楼层：解除 completed，使后续重发/重试仍能触发便签
+                state.armedCompleted = false;
+                state.armedReplyIndex = null;
                 persistState(false);
                 syncExtensionPrompt();
             }
@@ -732,14 +767,31 @@
             return;
         }
 
-        // 3. 无宏锚点：检查 SillyTavern 是否已通过 setExtensionPrompt 注入
+        // 3. 无宏锚点：检查 SillyTavern 是否已通过 setExtensionPrompt 注入（兼容酒馆宏展开如 {{random}} / {{getvar}}）
         const normTarget = formattedText.trim();
+        const ctxForSub = getCtx();
+        const subTarget = (ctxForSub && typeof ctxForSub.substituteParams === 'function')
+            ? String(ctxForSub.substituteParams(formattedText) || '').trim()
+            : '';
+        const hasDynamicMacro = /\{\{[^}]+\}\}/.test(state.content);
+        const tplHead = String(getConfig().directorTemplate || DEFAULT_TEMPLATE).split('{{content}}')[0].trim();
+
         let alreadyInjected = false;
         for (let i = 0; i < ev.chat.length; i++) {
             const msg = ev.chat[i];
             if (!msg) continue;
+            if (msg.identifier === PROMPT_KEY) {
+                msg.isGaigaiDirector = true;
+                alreadyInjected = true;
+                break;
+            }
             const text = getPrimaryTextFromMessage(msg);
-            if (text && text.includes(normTarget)) {
+            if (!text) continue;
+            if (
+                text.includes(normTarget) ||
+                (subTarget && text.includes(subTarget)) ||
+                (hasDynamicMacro && tplHead && text.includes(tplHead))
+            ) {
                 msg.isGaigaiDirector = true;
                 alreadyInjected = true;
                 break;
@@ -771,6 +823,8 @@
         if (options.resetArmed !== false && changed) {
             state.armedFloor = null;
             state.armedUserSig = null;
+            state.armedCompleted = false;
+            state.armedReplyIndex = null;
         }
         syncExtensionPrompt();
         persistState(Boolean(options.immediate));
@@ -783,6 +837,8 @@
         state.mode = normalized;
         state.armedFloor = null;
         state.armedUserSig = null;
+        state.armedCompleted = false;
+        state.armedReplyIndex = null;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -796,6 +852,8 @@
         state.content = '';
         state.armedFloor = null;
         state.armedUserSig = null;
+        state.armedCompleted = false;
+        state.armedReplyIndex = null;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -815,6 +873,8 @@
         state.content = item.content;
         state.armedFloor = null;
         state.armedUserSig = null;
+        state.armedCompleted = false;
+        state.armedReplyIndex = null;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -844,9 +904,7 @@
         if (state.mode === 'persistent') {
             return { kind: 'persistent', badge: '常驻生效', hint: trimmed };
         }
-        const ctx = getCtx();
-        const replied = state.armedFloor !== null && hasAiReplyAfterFloor(ctx && ctx.chat, state.armedFloor);
-        if (replied) {
+        if (state.armedFloor !== null && state.armedCompleted) {
             return { kind: 'armed', badge: '本轮已触发 · 下轮自动清', hint: trimmed };
         }
         return { kind: 'once', badge: '单轮生效', hint: trimmed };
@@ -1334,7 +1392,7 @@
             es.on(et.GENERATION_STARTED, (type, options, dryRun) => onBeforeGenerate(type, options, dryRun));
         }
         if (et.CHARACTER_MESSAGE_RENDERED) {
-            es.on(et.CHARACTER_MESSAGE_RENDERED, () => onCharacterMessageRendered());
+            es.on(et.CHARACTER_MESSAGE_RENDERED, (id) => onCharacterMessageRendered(id));
         }
         if (et.MESSAGE_DELETED) {
             es.on(et.MESSAGE_DELETED, () => onHistoryMutated());
