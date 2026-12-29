@@ -48,6 +48,11 @@
     let eventsBound = false;
     let outsideClickBound = false;
     let persistTimer = null;
+    let activeBarTab = 'director'; // 'director' | 'preview'
+    let previewEntriesTab = 'predicted'; // 'predicted' | 'sent'
+    let previewRefreshSeq = 0;
+    let previewDebounceTimer = null;
+    let sendTextareaBound = false;
 
     // ==================== 基础工具函数 ====================
 
@@ -930,6 +935,212 @@
         cfg.directorBarCollapsed = next;
         saveGlobalConfig(false);
         refreshQuickBar();
+        if (!next && activeBarTab === 'preview') {
+            refreshPreviewPanel(false);
+        }
+    }
+
+    function setActiveBarTab(tabName) {
+        const nextTab = tabName === 'preview' ? 'preview' : 'director';
+        activeBarTab = nextTab;
+        refreshQuickBar();
+        if (nextTab === 'preview') {
+            refreshPreviewPanel(false);
+        }
+    }
+
+    function schedulePreviewRefreshIfVisible() {
+        const cfg = getConfig();
+        if (cfg.directorBarCollapsed || activeBarTab !== 'preview') return;
+        if (previewDebounceTimer) clearTimeout(previewDebounceTimer);
+        previewDebounceTimer = setTimeout(() => {
+            previewDebounceTimer = null;
+            const c = getConfig();
+            if (!c.directorBarCollapsed && activeBarTab === 'preview') {
+                refreshPreviewPanel(false);
+            }
+        }, 450);
+    }
+
+    function bindSendTextareaPreviewHook() {
+        if (sendTextareaBound || typeof $ === 'undefined') return;
+        const $ta = $('#send_textarea');
+        if (!$ta.length) return;
+        // 仅当预览页签展开时才触发防抖预测，折叠态或导演页签下完全 0 消耗
+        $ta.off('input.ggStatusPreview').on('input.ggStatusPreview', () => {
+            schedulePreviewRefreshIfVisible();
+        });
+        sendTextareaBound = true;
+    }
+
+    function buildUsageBarHtml(usagePct, maxContext) {
+        if (usagePct === null || !maxContext) return '';
+        const clamped = Math.max(0, Math.min(100, usagePct));
+        const levelClass = clamped >= 90 ? 'is-danger' : (clamped >= 75 ? 'is-warn' : '');
+        return `
+        <div class="gg-stat-progress">
+            <div class="gg-stat-progress-track">
+                <div class="gg-stat-progress-fill ${levelClass}" style="width:${clamped}%;"></div>
+            </div>
+            <span class="gg-stat-progress-text ${levelClass}">${clamped.toFixed(1)}% / ${window.Gaigai.StatusPreview.formatTokenCount(maxContext)}</span>
+        </div>`;
+    }
+
+    function buildEntriesListHtml(entries, isPredicted) {
+        const sp = window.Gaigai.StatusPreview;
+        if (!Array.isArray(entries) || entries.length === 0) {
+            return `<div class="gg-stat-empty">${isPredicted ? '当前输入与最近对话未命中任何世界书条目' : '上一轮未记录到激活的世界书条目'}</div>`;
+        }
+        return entries.map(item => {
+            const lamp = item.constant ? '🔵' : '🟢';
+            const srcClass = item.source === '导演便签'
+                ? 'is-director'
+                : (item.source === '输入框' ? 'is-draft' : (item.constant ? 'is-blue' : ''));
+            const probBadge = (isPredicted && item.probability !== undefined && item.probability < 100)
+                ? `<span class="gg-stat-pill is-warn">概率${item.probability}%</span>`
+                : '';
+            const keyHint = item.matchedKey ? ` title="命中关键词: ${escHtml(item.matchedKey)}"` : '';
+            return `
+            <div class="gg-stat-entry"${keyHint}>
+                <span class="gg-stat-entry-lamp">${lamp}</span>
+                <span class="gg-stat-entry-title">${escHtml(item.title)}</span>
+                <span class="gg-stat-entry-book">${escHtml(item.world)}</span>
+                <span class="gg-stat-pill ${srcClass}">${escHtml(item.source)}</span>
+                ${probBadge}
+                <span class="gg-stat-entry-tk">${sp.formatTokenCount(item.tokens)} TK</span>
+            </div>`;
+        }).join('');
+    }
+
+    async function refreshPreviewPanel(forceRefreshBooks = false) {
+        if (typeof $ === 'undefined') return;
+        const sp = window.Gaigai.StatusPreview;
+        const $pane = $('#gg-dir-pane-preview');
+        if (!sp || !$pane.length) return;
+
+        const cfg = getConfig();
+        if (cfg.directorBarCollapsed || activeBarTab !== 'preview') return;
+
+        const seq = ++previewRefreshSeq;
+        const lastSent = sp.getLastSentSnapshot();
+        const pred = await sp.computePrediction({ forceRefreshBooks });
+        if (seq !== previewRefreshSeq) return;
+
+        const fmtTk = sp.formatTokenCount;
+        const fmtDelta = sp.formatDeltaTokens;
+
+        // 卡片1：最新已发送（实测）
+        let sentBodyHtml = '';
+        if (lastSent && lastSent.hasData) {
+            const bd = lastSent.breakdown;
+            const parts = [
+                `系统/书 ${fmtTk(bd.systemAndWorld)}`,
+                `记忆 ${fmtTk(bd.memory)}`,
+                `对话 ${fmtTk(bd.history)}`
+            ];
+            if (bd.director > 0) parts.push(`导演 ${fmtTk(bd.director)}`);
+            if (bd.vector > 0) parts.push(`向量 ${fmtTk(bd.vector)}`);
+            sentBodyHtml = `
+                <div class="gg-stat-card-num-row">
+                    <span class="gg-stat-big-num">${fmtTk(lastSent.totalTokens)} <small>TK</small></span>
+                    <span class="gg-stat-tag">${lastSent.exactTokens ? '实测精确' : '实测估算'}</span>
+                </div>
+                ${buildUsageBarHtml(lastSent.usagePct, lastSent.maxContext)}
+                <div class="gg-stat-sub">${parts.join(' · ')}</div>
+                <div class="gg-stat-card-ft">
+                    <span>🔵 ${lastSent.blueCount} · 🟢 ${lastSent.greenCount}</span>
+                    <button type="button" id="gg-stat-open-probe" class="gg-dir-mini-btn" title="查看上一轮完整请求探针">
+                        <i class="fa-solid fa-magnifying-glass"></i> 探针
+                    </button>
+                </div>`;
+        } else {
+            sentBodyHtml = `
+                <div class="gg-stat-card-num-row">
+                    <span class="gg-stat-big-num is-muted">尚未发送</span>
+                </div>
+                <div class="gg-stat-sub">发出第一条消息后自动记录实测 Token 与世界书触发明细</div>`;
+        }
+
+        // 卡片2：本次发送（预测）
+        const pbd = pred.breakdown;
+        const deltaStr = fmtDelta(pred.deltaTokens);
+        const deltaClass = pred.deltaTokens > 0 ? 'is-up' : (pred.deltaTokens < 0 ? 'is-down' : '');
+        const predParts = [
+            `${pred.hasCalibratedBaseline ? '基线' : '角色'} ${fmtTk(pbd.baseSystem)}`,
+            `世界书 ${fmtTk(pbd.worldInfo)}`,
+            `记忆 ${fmtTk(pbd.memory)}`,
+            `对话 ${fmtTk(pbd.history)}`
+        ];
+        if (pbd.draft > 0) predParts.push(`草稿/导演 ${fmtTk(pbd.draft)}`);
+
+        const predBodyHtml = `
+            <div class="gg-stat-card-num-row">
+                <span class="gg-stat-big-num">~${fmtTk(pred.totalTokens)} <small>TK</small></span>
+                ${deltaStr ? `<span class="gg-stat-delta ${deltaClass}">${escHtml(deltaStr)}</span>` : ''}
+                ${!pred.hasCalibratedBaseline ? '<span class="gg-stat-tag" title="首轮尚未发送过，不含预设模板静态Token">不含预设基线</span>' : ''}
+            </div>
+            ${buildUsageBarHtml(pred.usagePct, pred.maxContext)}
+            <div class="gg-stat-sub">${predParts.join(' · ')}</div>
+            <div class="gg-stat-card-ft">
+                <span>🔵 ${pred.blueCount} · 🟢 ${pred.greenCount}${pred.truncatedByBudget ? ' · ⚡已限流' : ''}</span>
+                <span>留 ${pred.visibleFloors}/${pred.totalFloors} 楼</span>
+            </div>`;
+
+        // 已启用世界书列表
+        const booksHtml = pred.activeBooks.length > 0
+            ? pred.activeBooks.map(b =>
+                `<span class="gg-stat-book-pill"><span class="gg-stat-book-src">${escHtml(b.sources.join('/'))}</span>${escHtml(b.name)}</span>`
+            ).join('')
+            : '<span class="gg-stat-empty-inline">当前未启用世界书</span>';
+
+        const showingPredicted = previewEntriesTab !== 'sent';
+        const activeList = showingPredicted ? pred.predictedEntries : (lastSent ? lastSent.activatedEntries : []);
+
+        $pane.html(`
+            <div class="gg-stat-grid">
+                <div class="gg-stat-card">
+                    <div class="gg-stat-card-hd">📤 最新已发送（实测）</div>
+                    ${sentBodyHtml}
+                </div>
+                <div class="gg-stat-card is-predict">
+                    <div class="gg-stat-card-hd">🔮 本次发送（预测）</div>
+                    ${predBodyHtml}
+                </div>
+            </div>
+            <div class="gg-stat-section">
+                <div class="gg-stat-section-hd">📚 启用世界书 (${pred.activeBooks.length})</div>
+                <div class="gg-stat-books">${booksHtml}</div>
+            </div>
+            <div class="gg-stat-section">
+                <div class="gg-stat-section-hd">
+                    <div class="gg-stat-subtabs">
+                        <button type="button" class="gg-stat-subtab ${showingPredicted ? 'is-selected' : ''}" data-entries-tab="predicted">
+                            🔮 预计点亮 (${pred.predictedEntries.length})
+                        </button>
+                        <button type="button" class="gg-stat-subtab ${!showingPredicted ? 'is-selected' : ''}" data-entries-tab="sent">
+                            📤 上轮实测 (${lastSent ? lastSent.activatedEntries.length : 0})
+                        </button>
+                    </div>
+                </div>
+                <div class="gg-stat-entries">${buildEntriesListHtml(activeList, showingPredicted)}</div>
+            </div>
+        `);
+
+        $pane.find('#gg-stat-open-probe').on('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setBarCollapsed(true);
+            if (window.Gaigai.DebugManager && typeof window.Gaigai.DebugManager.showLastRequest === 'function') {
+                window.Gaigai.DebugManager.showLastRequest();
+            }
+        });
+
+        $pane.find('.gg-stat-subtab').on('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            previewEntriesTab = $(this).data('entries-tab') === 'sent' ? 'sent' : 'predicted';
+            refreshPreviewPanel(false);
+        });
     }
 
     function bindOutsideClickAutoCollapse() {
@@ -967,36 +1178,52 @@
 
             const html = `
             <div id="gg-director-bar" class="gg-dir-bar is-collapsed">
-                <button type="button" class="gg-dir-bar-hd" id="gg-dir-bar-hd" title="点击展开/折叠导演便签" aria-expanded="false">
+                <button type="button" class="gg-dir-bar-hd" id="gg-dir-bar-hd" title="点击展开/折叠导演便签与状态预览" aria-expanded="false">
                     <span class="gg-dir-hd-center">
                         <i id="gg-dir-bar-chevron-icon" class="fa-solid fa-chevron-up gg-dir-hd-chevron"></i>
                         <span id="gg-dir-hd-badge" class="gg-dir-badge is-empty" style="display:none;"></span>
                         <span id="gg-dir-preview" class="gg-dir-preview" style="display:none;"></span>
+                        <span id="gg-dir-hd-token" class="gg-dir-hd-token" style="display:none;"></span>
                     </span>
                 </button>
                 <div class="gg-dir-bar-bd" id="gg-dir-bar-bd" style="display:none;">
-                    <div class="gg-dir-bar-controls">
-                        <div class="gg-dir-mode-group" role="group" aria-label="导演便签模式">
-                            <button type="button" class="gg-dir-mode-btn" data-mode="once" title="仅指导本轮回复；重生成/Swipe保留，发送下轮新消息时自动清空并归档">
-                                <i class="fa-solid fa-bolt"></i> 单轮
-                            </button>
-                            <button type="button" class="gg-dir-mode-btn" data-mode="persistent" title="每轮持续生效，直到手动清空">
-                                <i class="fa-solid fa-thumbtack"></i> 常驻
+                    <div class="gg-dir-bar-tabs">
+                        <button type="button" class="gg-dir-bar-tab is-active" data-tab="director">
+                            <i class="fa-solid fa-clapperboard"></i> 导演便签
+                        </button>
+                        <button type="button" class="gg-dir-bar-tab" data-tab="preview">
+                            <i class="fa-solid fa-chart-simple"></i> Token &amp; 世界书
+                        </button>
+                        <div class="gg-dir-ctrl-spacer"></div>
+                        <button type="button" id="gg-dir-preview-refresh" class="gg-dir-mini-btn" style="display:none;" title="重新读取世界书并刷新预测">
+                            <i class="fa-solid fa-rotate"></i> 刷新
+                        </button>
+                    </div>
+                    <div id="gg-dir-pane-director" class="gg-dir-pane">
+                        <div class="gg-dir-bar-controls">
+                            <div class="gg-dir-mode-group" role="group" aria-label="导演便签模式">
+                                <button type="button" class="gg-dir-mode-btn" data-mode="once" title="仅指导本轮回复；重生成/Swipe保留，发送下轮新消息时自动清空并归档">
+                                    <i class="fa-solid fa-bolt"></i> 单轮
+                                </button>
+                                <button type="button" class="gg-dir-mode-btn" data-mode="persistent" title="每轮持续生效，直到手动清空">
+                                    <i class="fa-solid fa-thumbtack"></i> 常驻
+                                </button>
+                            </div>
+                            <span id="gg-dir-status-badge" class="gg-dir-badge is-empty">未启用</span>
+                            <div class="gg-dir-ctrl-spacer"></div>
+                            <button type="button" id="gg-dir-bar-clear" class="gg-dir-mini-btn" title="清空当前便签（自动存入历史）">
+                                <i class="fa-solid fa-eraser"></i> 清空
                             </button>
                         </div>
-                        <span id="gg-dir-status-badge" class="gg-dir-badge is-empty">未启用</span>
-                        <div class="gg-dir-ctrl-spacer"></div>
-                        <button type="button" id="gg-dir-bar-clear" class="gg-dir-mini-btn" title="清空当前便签（自动存入历史）">
-                            <i class="fa-solid fa-eraser"></i> 清空
-                        </button>
+                        <textarea id="gg-dir-bar-input" class="gg-dir-textarea" rows="2" placeholder="输入导演指令即自动生效（留空则不生效），例如：让神秘商人突然出现并递出密信..."></textarea>
+                        <div class="gg-dir-bar-ft">
+                            <div class="gg-dir-chips" id="gg-dir-bar-chips"></div>
+                            <button type="button" id="gg-dir-bar-manage" class="gg-dir-mini-btn gg-dir-manage-btn" title="打开导演便签管理与历史">
+                                <i class="fa-solid fa-sliders"></i> 导演管理
+                            </button>
+                        </div>
                     </div>
-                    <textarea id="gg-dir-bar-input" class="gg-dir-textarea" rows="2" placeholder="输入导演指令即自动生效（留空则不生效），例如：让神秘商人突然出现并递出密信..."></textarea>
-                    <div class="gg-dir-bar-ft">
-                        <div class="gg-dir-chips" id="gg-dir-bar-chips"></div>
-                        <button type="button" id="gg-dir-bar-manage" class="gg-dir-mini-btn gg-dir-manage-btn" title="打开导演便签管理与历史">
-                            <i class="fa-solid fa-sliders"></i> 导演管理
-                        </button>
-                    </div>
+                    <div id="gg-dir-pane-preview" class="gg-dir-pane gg-stat-pane" style="display:none;"></div>
                 </div>
             </div>`;
 
@@ -1004,6 +1231,7 @@
             $bar = $('#gg-director-bar');
             bindQuickBarEvents($bar);
             bindOutsideClickAutoCollapse();
+            bindSendTextareaPreviewHook();
         }
 
         $bar.show();
@@ -1016,9 +1244,21 @@
             e.stopPropagation();
             const cfg = getConfig();
             setBarCollapsed(!cfg.directorBarCollapsed);
-            if (!cfg.directorBarCollapsed) {
+            if (!cfg.directorBarCollapsed && activeBarTab === 'director') {
                 setTimeout(() => $bar.find('#gg-dir-bar-input').focus(), 20);
             }
+        });
+
+        $bar.find('.gg-dir-bar-tab').on('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveBarTab($(this).data('tab'));
+        });
+
+        $bar.find('#gg-dir-preview-refresh').on('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            refreshPreviewPanel(true);
         });
 
         $bar.find('#gg-dir-bar-manage').on('click', (e) => {
@@ -1094,6 +1334,31 @@
         $bar.find('#gg-dir-preview')
             .text(isCollapsed && previewText ? previewText : '')
             .toggle(isCollapsed && Boolean(previewText));
+
+        // 顶部折叠条右侧轻量展示最新已发送 Token（纯读缓存，0 实时计算）
+        const sp = window.Gaigai.StatusPreview;
+        const lastSent = sp && typeof sp.getLastSentSnapshot === 'function' ? sp.getLastSentSnapshot() : null;
+        const $hdToken = $bar.find('#gg-dir-hd-token');
+        if (isCollapsed && lastSent && lastSent.hasData) {
+            const pct = lastSent.usagePct;
+            const warnCls = pct !== null ? (pct >= 90 ? 'is-danger' : (pct >= 75 ? 'is-warn' : '')) : '';
+            $hdToken
+                .removeClass('is-warn is-danger')
+                .addClass(warnCls)
+                .text(`${sp.formatTokenCount(lastSent.totalTokens)} TK`)
+                .show();
+        } else {
+            $hdToken.hide();
+        }
+
+        // 双页签切换状态
+        const isPreviewTab = activeBarTab === 'preview';
+        $bar.find('.gg-dir-bar-tab').each(function () {
+            $(this).toggleClass('is-active', $(this).data('tab') === activeBarTab);
+        });
+        $bar.find('#gg-dir-pane-director').toggle(!isPreviewTab);
+        $bar.find('#gg-dir-pane-preview').toggle(isPreviewTab);
+        $bar.find('#gg-dir-preview-refresh').toggle(isPreviewTab);
 
         $bar.find('.gg-dir-mode-btn').each(function () {
             $(this).toggleClass('is-selected', $(this).data('mode') === state.mode);
@@ -1478,6 +1743,8 @@
         deleteHistoryItem,
         clearHistory,
         setBarCollapsed,
+        setActiveBarTab,
+        refreshPreviewPanel,
         mountQuickBar,
         refreshUI,
         showModal

@@ -13984,6 +13984,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         saveChatDebounceTimer = null;
         window.Gaigai.WI?.resetState();
         window.Gaigai.Director?.resetForChatSwitch?.();
+        window.Gaigai.StatusPreview?.resetForChatSwitch?.();
         memoryHistory = null;
         snapshotHistory = {};
         processedMessageSignatures = {};
@@ -14354,6 +14355,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                 model: API_CONFIG.model || 'Unknown',
                 vectorInjection
             };
+            window.Gaigai.StatusPreview?.onRequestCaptured?.(window.Gaigai.lastRequestData);
             console.log(`✅ [探针] 已更新 lastRequestData (标记了 ${markedCount} 条向量消息, 模式: ${vectorInjection.mode}, 已验证: ${vectorInjection.verified})`);
         } catch (probeError) {
             console.error('❌ [探针] 更新失败:', probeError);
@@ -14648,6 +14650,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                 timestamp: Date.now(),
                 model: API_CONFIG.model || 'Unknown'
             };
+            window.Gaigai.StatusPreview?.onRequestCaptured?.(window.Gaigai.lastRequestData);
 
         } catch (e) {
             console.error('❌ opmt 错误:', e);
@@ -15355,6 +15358,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         }
 
         setTimeout(hideMemoryTags, 1000);
+        window.Gaigai.StatusPreview?.init?.();
         window.Gaigai.Director?.init?.();
         console.log('✅ 记忆表格 v' + V + ' 已就绪');
 
@@ -15500,14 +15504,26 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                                                 };
 
                                                                 const directorManagerUrl = `${EXTENSION_PATH}/director_manager.js`;
-                                                                $.getScript(directorManagerUrl)
+                                                                const statusPreviewUrl = `${EXTENSION_PATH}/status_preview.js`;
+                                                                const loadDirectorAndNext = function () {
+                                                                    $.getScript(directorManagerUrl)
+                                                                        .done(function () {
+                                                                            console.log('✅ [Loader] director_manager.js 加载成功');
+                                                                            loadPhoneAdapterAndInit();
+                                                                        })
+                                                                        .fail(function () {
+                                                                            console.warn('⚠️ [Loader] director_manager.js 加载失败（可选模块，继续初始化）');
+                                                                            loadPhoneAdapterAndInit();
+                                                                        });
+                                                                };
+                                                                $.getScript(statusPreviewUrl)
                                                                     .done(function () {
-                                                                        console.log('✅ [Loader] director_manager.js 加载成功');
-                                                                        loadPhoneAdapterAndInit();
+                                                                        console.log('✅ [Loader] status_preview.js 加载成功');
+                                                                        loadDirectorAndNext();
                                                                     })
                                                                     .fail(function () {
-                                                                        console.warn('⚠️ [Loader] director_manager.js 加载失败（可选模块，继续初始化）');
-                                                                        loadPhoneAdapterAndInit();
+                                                                        console.warn('⚠️ [Loader] status_preview.js 加载失败（可选模块，继续初始化）');
+                                                                        loadDirectorAndNext();
                                                                     });
                                                             })
                                                             .fail(function (jqxhr, settings, exception) {
