@@ -46,6 +46,7 @@
     let state = createEmptyState();
     let currentSessionId = null;
     let eventsBound = false;
+    let outsideClickBound = false;
     let persistTimer = null;
 
     // ==================== 基础工具函数 ====================
@@ -922,6 +923,31 @@
         }).join('');
     }
 
+    function setBarCollapsed(collapsed) {
+        const cfg = getConfig();
+        const next = Boolean(collapsed);
+        if (Boolean(cfg.directorBarCollapsed) === next) return;
+        cfg.directorBarCollapsed = next;
+        saveGlobalConfig(false);
+        refreshQuickBar();
+    }
+
+    function bindOutsideClickAutoCollapse() {
+        if (outsideClickBound || typeof $ === 'undefined' || typeof document === 'undefined') return;
+        try {
+            $(document).off('pointerdown.ggDirectorOutside').on('pointerdown.ggDirectorOutside', (e) => {
+                const cfg = getConfig();
+                if (cfg.directorBarCollapsed) return;
+                const $bar = $('#gg-director-bar');
+                if (!$bar.length || !$bar.is(':visible')) return;
+                const target = e.target;
+                if (target && $(target).closest('#gg-director-bar').length > 0) return;
+                setBarCollapsed(true);
+            });
+            outsideClickBound = true;
+        } catch (e) { }
+    }
+
     function mountQuickBar() {
         if (typeof $ === 'undefined' || typeof document === 'undefined') return;
         const cfg = getConfig();
@@ -940,24 +966,15 @@
             if (!$anchor.length) return;
 
             const html = `
-            <div id="gg-director-bar" class="gg-dir-bar">
-                <div class="gg-dir-bar-hd" id="gg-dir-bar-hd">
-                    <div class="gg-dir-bar-left" id="gg-dir-bar-toggle-area" title="点击展开/收起导演便签">
-                        <span class="gg-dir-icon"><i class="fa-solid fa-clapperboard"></i></span>
-                        <span class="gg-dir-title">导演便签</span>
-                        <span id="gg-dir-status-badge" class="gg-dir-badge is-empty">未启用</span>
-                        <span id="gg-dir-preview" class="gg-dir-preview"></span>
-                    </div>
-                    <div class="gg-dir-bar-actions">
-                        <button type="button" id="gg-dir-bar-manage" class="gg-dir-icon-btn" title="打开导演便签管理与历史">
-                            <i class="fa-solid fa-sliders"></i>
-                        </button>
-                        <button type="button" id="gg-dir-bar-chevron" class="gg-dir-icon-btn" title="展开/折叠">
-                            <i class="fa-solid fa-chevron-up"></i>
-                        </button>
-                    </div>
-                </div>
-                <div class="gg-dir-bar-bd" id="gg-dir-bar-bd">
+            <div id="gg-director-bar" class="gg-dir-bar is-collapsed">
+                <button type="button" class="gg-dir-bar-hd" id="gg-dir-bar-hd" title="点击展开/折叠导演便签" aria-expanded="false">
+                    <span class="gg-dir-hd-center">
+                        <i id="gg-dir-bar-chevron-icon" class="fa-solid fa-chevron-up gg-dir-hd-chevron"></i>
+                        <span id="gg-dir-hd-badge" class="gg-dir-badge is-empty" style="display:none;"></span>
+                        <span id="gg-dir-preview" class="gg-dir-preview" style="display:none;"></span>
+                    </span>
+                </button>
+                <div class="gg-dir-bar-bd" id="gg-dir-bar-bd" style="display:none;">
                     <div class="gg-dir-bar-controls">
                         <div class="gg-dir-mode-group" role="group" aria-label="导演便签模式">
                             <button type="button" class="gg-dir-mode-btn" data-mode="once" title="仅指导本轮回复；重生成/Swipe保留，发送下轮新消息时自动清空并归档">
@@ -967,19 +984,26 @@
                                 <i class="fa-solid fa-thumbtack"></i> 常驻
                             </button>
                         </div>
+                        <span id="gg-dir-status-badge" class="gg-dir-badge is-empty">未启用</span>
                         <div class="gg-dir-ctrl-spacer"></div>
                         <button type="button" id="gg-dir-bar-clear" class="gg-dir-mini-btn" title="清空当前便签（自动存入历史）">
                             <i class="fa-solid fa-eraser"></i> 清空
                         </button>
                     </div>
                     <textarea id="gg-dir-bar-input" class="gg-dir-textarea" rows="2" placeholder="输入导演指令即自动生效（留空则不生效），例如：让神秘商人突然出现并递出密信..."></textarea>
-                    <div class="gg-dir-chips" id="gg-dir-bar-chips"></div>
+                    <div class="gg-dir-bar-ft">
+                        <div class="gg-dir-chips" id="gg-dir-bar-chips"></div>
+                        <button type="button" id="gg-dir-bar-manage" class="gg-dir-mini-btn gg-dir-manage-btn" title="打开导演便签管理与历史">
+                            <i class="fa-solid fa-sliders"></i> 导演管理
+                        </button>
+                    </div>
                 </div>
             </div>`;
 
             $anchor.before(html);
             $bar = $('#gg-director-bar');
             bindQuickBarEvents($bar);
+            bindOutsideClickAutoCollapse();
         }
 
         $bar.show();
@@ -987,22 +1011,20 @@
     }
 
     function bindQuickBarEvents($bar) {
-        const toggleCollapse = () => {
-            const cfg = getConfig();
-            cfg.directorBarCollapsed = !cfg.directorBarCollapsed;
-            saveGlobalConfig(false);
-            refreshQuickBar();
-        };
-
-        $bar.find('#gg-dir-bar-toggle-area, #gg-dir-bar-chevron').on('click', (e) => {
+        $bar.find('#gg-dir-bar-hd').on('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            toggleCollapse();
+            const cfg = getConfig();
+            setBarCollapsed(!cfg.directorBarCollapsed);
+            if (!cfg.directorBarCollapsed) {
+                setTimeout(() => $bar.find('#gg-dir-bar-input').focus(), 20);
+            }
         });
 
         $bar.find('#gg-dir-bar-manage').on('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
+            setBarCollapsed(true);
             showModal(false);
         });
 
@@ -1047,18 +1069,28 @@
         $bar.show();
         const status = getStatusInfo();
         const isCollapsed = Boolean(cfg.directorBarCollapsed);
+        const isActiveStatus = status.kind === 'once' || status.kind === 'persistent' || status.kind === 'armed';
 
         $bar.toggleClass('is-collapsed', isCollapsed);
-        $bar.toggleClass('is-active', status.kind === 'once' || status.kind === 'persistent' || status.kind === 'armed');
+        $bar.toggleClass('is-active', isActiveStatus);
         $bar.toggleClass('is-dark', Boolean(window.Gaigai.ui && window.Gaigai.ui.darkMode));
 
-        const $badge = $bar.find('#gg-dir-status-badge');
-        $badge
+        $bar.find('#gg-dir-bar-hd').attr('aria-expanded', isCollapsed ? 'false' : 'true');
+
+        // 展开态内嵌状态徽章
+        $bar.find('#gg-dir-status-badge')
             .removeClass('is-empty is-once is-persistent is-armed is-disabled')
             .addClass(`is-${status.kind}`)
             .text(status.badge);
 
+        // 顶部整块手柄：折叠且有内容时顺带显示紧凑状态与预览，空内容时保持极简居中箭头
         const previewText = state.content.trim().replace(/\s+/g, ' ');
+        $bar.find('#gg-dir-hd-badge')
+            .removeClass('is-empty is-once is-persistent is-armed is-disabled')
+            .addClass(`is-${status.kind}`)
+            .text(status.badge)
+            .toggle(isCollapsed && isActiveStatus);
+
         $bar.find('#gg-dir-preview')
             .text(isCollapsed && previewText ? previewText : '')
             .toggle(isCollapsed && Boolean(previewText));
@@ -1068,7 +1100,7 @@
         });
 
         $bar.find('#gg-dir-bar-bd').toggle(!isCollapsed);
-        $bar.find('#gg-dir-bar-chevron i')
+        $bar.find('#gg-dir-bar-chevron-icon')
             .toggleClass('fa-chevron-up', isCollapsed)
             .toggleClass('fa-chevron-down', !isCollapsed);
 
@@ -1081,7 +1113,7 @@
 
         const chipsHtml = buildHistoryChipsHtml(state.history);
         const $chips = $bar.find('#gg-dir-bar-chips');
-        $chips.html(chipsHtml).toggle(Boolean(chipsHtml));
+        $chips.html(chipsHtml);
     }
 
     // ==================== UI 2：插件弹窗管理页 ====================
@@ -1404,6 +1436,8 @@
 
     function init() {
         ensureConfigDefaults(window.Gaigai.config_obj);
+        // 默认折叠，避免初次打开时占用输入区域空间
+        getConfig().directorBarCollapsed = true;
         bindSillyTavernEvents();
         mountQuickBar();
         syncExtensionPrompt();
@@ -1443,6 +1477,7 @@
         applyHistoryItem,
         deleteHistoryItem,
         clearHistory,
+        setBarCollapsed,
         mountQuickBar,
         refreshUI,
         showModal

@@ -2862,36 +2862,55 @@ th.g-col-ops {
     box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.22);
 }
 
+/* 顶部整块展开/折叠手柄按钮 */
 .gg-dir-bar-hd {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 5px 10px;
-    min-height: 30px;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 4px 12px !important;
+    min-height: 26px !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: inherit !important;
+    cursor: pointer !important;
     user-select: none;
+    box-sizing: border-box !important;
+    appearance: none;
+    -webkit-appearance: none;
+    outline: none !important;
+    box-shadow: none !important;
+    transition: background 0.15s ease;
 }
 
-.gg-dir-bar-left {
-    display: flex;
+.gg-dir-bar-hd:hover {
+    background: rgba(148, 163, 184, 0.16) !important;
+}
+
+.gg-dir-bar-hd:active {
+    background: rgba(148, 163, 184, 0.24) !important;
+}
+
+.gg-dir-hd-center {
+    display: inline-flex;
     align-items: center;
-    gap: 7px;
+    justify-content: center;
+    gap: 8px;
+    max-width: 100%;
     min-width: 0;
-    flex: 1;
-    cursor: pointer;
 }
 
-.gg-dir-icon {
-    opacity: 0.9;
+.gg-dir-hd-chevron {
     font-size: 13px;
+    opacity: 0.85;
     flex-shrink: 0;
+    transition: transform 0.18s ease, opacity 0.18s ease;
 }
 
-.gg-dir-title {
-    font-weight: 600;
-    font-size: 12px;
-    white-space: nowrap;
-    flex-shrink: 0;
+.gg-dir-bar-hd:hover .gg-dir-hd-chevron {
+    opacity: 1;
 }
 
 .gg-dir-badge {
@@ -2932,41 +2951,13 @@ th.g-col-ops {
 }
 
 .gg-dir-preview {
-    flex: 1;
     min-width: 0;
+    max-width: 60%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    opacity: 0.72;
+    opacity: 0.78;
     font-size: 11.5px;
-}
-
-.gg-dir-bar-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-}
-
-.gg-dir-icon-btn {
-    border: 1px solid transparent;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    opacity: 0.8;
-    transition: background 0.15s ease, opacity 0.15s ease;
-}
-
-.gg-dir-icon-btn:hover {
-    background: rgba(148, 163, 184, 0.2);
-    opacity: 1;
 }
 
 /* 展开内容区 */
@@ -3049,6 +3040,23 @@ th.g-col-ops {
 
 .gg-dir-textarea.is-large {
     min-height: 92px;
+}
+
+.gg-dir-bar-ft {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.gg-dir-bar-ft .gg-dir-chips {
+    flex: 1;
+    min-width: 0;
+}
+
+.gg-dir-manage-btn {
+    flex-shrink: 0;
+    margin-left: auto;
 }
 
 .gg-dir-chips {
