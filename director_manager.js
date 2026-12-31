@@ -599,8 +599,8 @@
         refreshUI();
     }
 
-    function onCharacterMessageRendered(messageId) {
-        if (window.isSummarizing) return;
+    function onCharacterMessageRendered(messageId, type) {
+        if (window.isSummarizing || type === 'first_message') return;
         const trimmed = String(state.content || '').trim();
         // 严格防误触：绝不把“上一轮 AI 正在流式输出/重绘时用户刚敲的新便签”错误标记为已完成！
         // 只有本轮真实经过 onBeforeGenerate / handlePromptInjection 上膛发送过的便签（inFlightGen === true）才可转为已完成。
@@ -1700,10 +1700,10 @@
     function bindSillyTavernEvents() {
         if (eventsBound) return;
         const ctx = getCtx();
-        if (!ctx || !ctx.eventSource || !ctx.event_types) return;
+        const et = ctx && (ctx.eventTypes || ctx.event_types);
+        if (!ctx || !ctx.eventSource || !et) return;
 
         const es = ctx.eventSource;
-        const et = ctx.event_types;
 
         if (et.MESSAGE_SENT) {
             es.on(et.MESSAGE_SENT, () => onUserMessageSent());
@@ -1715,7 +1715,7 @@
             es.on(et.GENERATION_STARTED, (type, options, dryRun) => onBeforeGenerate(type, options, dryRun));
         }
         if (et.CHARACTER_MESSAGE_RENDERED) {
-            es.on(et.CHARACTER_MESSAGE_RENDERED, (id) => onCharacterMessageRendered(id));
+            es.on(et.CHARACTER_MESSAGE_RENDERED, (id, type) => onCharacterMessageRendered(id, type));
         }
         if (et.MESSAGE_DELETED) {
             es.on(et.MESSAGE_DELETED, () => onHistoryMutated());

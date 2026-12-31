@@ -262,3 +262,78 @@ test('Stage 2 calibrates static baseline from Stage 1 and computes accurate toke
     app.StatusPreview.resetForChatSwitch();
     assert.equal(app.StatusPreview.getLastSentSnapshot().hasData, false);
 });
+
+test('ST 1.19.0 (06bde939f) compatibility: #world_info numeric indices, persona_description_lorebook, WORLDINFO_ENTRIES_LOADED, maxRecursionSteps=1, decorators, and tag filter', async () => {
+    const ctx = createChatContext({
+        getWorldInfoNames: () => ['ZeroBook', 'FirstGlobalBook', 'CharBook', 'ChatMemoryBook', 'PersonaBook'],
+        powerUserSettings: { persona_description_lorebook: 'PersonaBook' },
+        tagMap: { 'alice.png': ['tag_fantasy'] },
+        loadWorldInfo: async (name) => {
+            if (name === 'FirstGlobalBook') {
+                return {
+                    entries: {
+                        0: { uid: 1, comment: '艾莉娅条目', key: ['艾莉娅'], content: '艾莉娅提到黑市。' },
+                        1: { uid: 2, comment: '黑市条目', key: ['黑市'], content: '黑市设定。' },
+                        2: { uid: 3, comment: '被装饰器禁止', constant: true, decorators: ['@@dont_activate'], content: '不应激活' },
+                        3: { uid: 4, comment: '被装饰器强启', constant: false, key: ['不存在词'], decorators: ['@@activate'], content: '强制激活内容' },
+                        4: { uid: 5, comment: '标签白名单命中', constant: true, characterFilter: { isExclude: false, tags: ['tag_fantasy'] }, content: '奇幻标签内容' },
+                        5: { uid: 6, comment: '标签黑名单排除', constant: true, characterFilter: { isExclude: true, tags: ['tag_fantasy'] }, content: '应被标签排除' }
+                    }
+                };
+            }
+            if (name === 'PersonaBook') {
+                return {
+                    entries: {
+                        0: { uid: 99, comment: '人设世界书条目', constant: true, content: '主角出身设定。' }
+                    }
+                };
+            }
+            return { entries: {} };
+        }
+    });
+
+    // Simulate ST 1.19.0 DOM where $('#world_info').val() returns numeric index ['1'] instead of book name
+    const { app, sandbox } = createRuntime(ctx, {
+        world_info_recursive: true,
+        world_info_max_recursion_steps: 1 // ST 1.19.0: 1 = initial scan only, 0 recursion passes!
+    });
+    const origJquery = sandbox.$;
+    sandbox.$ = (sel) => {
+        if (sel === '#world_info') {
+            return { length: 1, val: () => ['1'] };
+        }
+        return origJquery(sel);
+    };
+    sandbox.$.getScript = origJquery.getScript;
+
+    app.m.load();
+    app.StatusPreview.init();
+    app.Director.init();
+
+    // Simulate ST 1.19.0 WORLDINFO_ENTRIES_LOADED carrying ES-module charLore extra book
+    app.StatusPreview.recordWorldInfoEntriesLoaded({
+        globalLore: [],
+        characterLore: [{ uid: 50, world: 'CharExtraFromEvent', constant: true, comment: '角色附加书条目', content: '附加书正文' }],
+        chatLore: [],
+        personaLore: []
+    });
+
+    app.Director.setContent('让艾莉娅登场', { immediate: true });
+    const pred = await app.StatusPreview.computePrediction({ draftUserText: '' });
+
+    const bookNames = Array.from(pred.activeBooks, b => b.name);
+    assert.ok(bookNames.includes('FirstGlobalBook'), 'numeric index 1 must resolve to FirstGlobalBook via getWorldInfoNames');
+    assert.ok(bookNames.includes('PersonaBook'), 'must read persona_description_lorebook');
+    assert.ok(bookNames.includes('CharExtraFromEvent'), 'must include character extra book captured from WORLDINFO_ENTRIES_LOADED');
+    assert.equal(bookNames.includes('1'), false, 'raw numeric index string must never appear as book name');
+
+    const titles = new Set(pred.predictedEntries.map(e => e.title));
+    assert.ok(titles.has('艾莉娅条目'));
+    assert.equal(titles.has('黑市条目'), false, 'maxRecursionSteps=1 must perform 0 recursion passes');
+    assert.equal(titles.has('被装饰器禁止'), false, '@@dont_activate must suppress entry');
+    assert.ok(titles.has('被装饰器强启'), '@@activate must activate entry');
+    assert.ok(titles.has('标签白名单命中'), 'characterFilter.tags include must pass');
+    assert.equal(titles.has('标签黑名单排除'), false, 'characterFilter.tags exclude must filter out');
+    assert.ok(titles.has('人设世界书条目'));
+    assert.ok(titles.has('角色附加书条目'));
+});

@@ -21,6 +21,7 @@
 
     // 内存缓存：按世界书名保存原始条目数据（编译结合当前实时全局设置，避免改设置后缓存过期）
     const bookRawCache = new Map(); // bookName -> { ts, rawEntries }
+    let loadedLoreSnapshot = null; // 最近一次 WORLDINFO_ENTRIES_LOADED 捕获的真实启用书与条目
     let lastActivatedEntries = []; // 上轮 WORLD_INFO_ACTIVATED 实测条目
     let lastSentSnapshot = null;   // 上轮已发送实测统计缓存
     let lastPrediction = null;     // 最近一次预测结果缓存
@@ -180,12 +181,12 @@
             caseSensitive = Boolean(window.world_info_case_sensitive ?? wiSettings.case_sensitive ?? false);
         }
 
-        // 5. 全局全词匹配（SillyTavern 原生默认 true）
+        // 5. 全局全词匹配（SillyTavern 1.19.0 world-info.js 原生默认 false）
         let matchWholeWords = readDomBool('#world_info_match_whole_words');
         if (matchWholeWords === undefined) {
             if (typeof window.world_info_match_whole_words === 'boolean') matchWholeWords = window.world_info_match_whole_words;
             else if (typeof wiSettings.match_whole_words === 'boolean') matchWholeWords = wiSettings.match_whole_words;
-            else matchWholeWords = true;
+            else matchWholeWords = false;
         }
 
         // 6. 扫描是否包含发言者名称（SillyTavern 原生默认 true）
@@ -350,9 +351,51 @@
 
     // ==================== 阶段 2：已启用世界书发现 & 精确预扫 ====================
 
+    function recordWorldInfoEntriesLoaded(lore) {
+        if (!lore || typeof lore !== 'object') return;
+        const now = Date.now();
+        const buckets = {
+            global: [],
+            character: [],
+            chat: [],
+            persona: []
+        };
+        const groupedEntries = new Map(); // bookName -> entry[]
+
+        const ingest = (arr, bucketKey) => {
+            if (!Array.isArray(arr)) return;
+            const seenNames = new Set();
+            for (const entry of arr) {
+                if (!entry || typeof entry !== 'object') continue;
+                const worldName = String(entry.world || '').trim();
+                if (!worldName) continue;
+                if (!seenNames.has(worldName)) {
+                    seenNames.add(worldName);
+                    buckets[bucketKey].push(worldName);
+                }
+                if (!groupedEntries.has(worldName)) groupedEntries.set(worldName, []);
+                groupedEntries.get(worldName).push(entry);
+            }
+        };
+
+        ingest(lore.globalLore, 'global');
+        ingest(lore.characterLore, 'character');
+        ingest(lore.chatLore, 'chat');
+        ingest(lore.personaLore, 'persona');
+
+        for (const [bookName, entries] of groupedEntries.entries()) {
+            bookRawCache.set(bookName, { ts: now, rawEntries: entries });
+        }
+
+        loadedLoreSnapshot = { ts: now, buckets };
+    }
+
     function getActiveWorldbooks() {
         const ctx = getCtx();
         const bookMap = new Map(); // name -> { name, sources: Set<string> }
+        const knownWorldNames = (ctx && typeof ctx.getWorldInfoNames === 'function')
+            ? ctx.getWorldInfoNames()
+            : null;
 
         const addBook = (name, source) => {
             const trimmed = String(name || '').trim();
@@ -364,6 +407,8 @@
         };
 
         // 1. 全局启用的世界书
+        // 注意：ST 1.19.0 (world-info.js:1005) 中 #world_info 的 <option value="${i}">${name}</option>
+        // value 是数字索引而非书名！必须读取 option 文本或通过 ctx.getWorldInfoNames()[i] 还原真实书名。
         const globalSources = [];
         if (Array.isArray(window.selected_world_info)) {
             globalSources.push(...window.selected_world_info);
@@ -371,9 +416,30 @@
             globalSources.push(...ctx.selected_world_info);
         } else if (typeof $ !== 'undefined') {
             try {
-                const domVal = $('#world_info').val();
-                if (Array.isArray(domVal)) globalSources.push(...domVal);
+                const $selectedOpts = $('#world_info option:selected');
+                if ($selectedOpts && $selectedOpts.length > 0) {
+                    $selectedOpts.each(function () {
+                        const text = String($(this).text() || '').trim();
+                        if (text) globalSources.push(text);
+                    });
+                } else {
+                    const domVal = $('#world_info').val();
+                    if (Array.isArray(domVal)) {
+                        domVal.forEach((v) => {
+                            const s = String(v || '').trim();
+                            if (!s) return;
+                            if (Array.isArray(knownWorldNames) && /^\d+$/.test(s) && knownWorldNames[Number(s)]) {
+                                globalSources.push(knownWorldNames[Number(s)]);
+                            } else if (!/^\d+$/.test(s)) {
+                                globalSources.push(s);
+                            }
+                        });
+                    }
+                }
             } catch (e) { }
+        }
+        if (globalSources.length === 0 && loadedLoreSnapshot && loadedLoreSnapshot.buckets.global.length > 0) {
+            globalSources.push(...loadedLoreSnapshot.buckets.global);
         }
         globalSources.forEach(name => addBook(name, '全局'));
 
@@ -396,19 +462,34 @@
                     item.extraBooks.forEach(b => addBook(b, '角色附加'));
                 }
             }
+
+            // ST 1.19.0 ES 模块中 world_info.charLore 不挂在 window 上，通过 WORLDINFO_ENTRIES_LOADED 补全角色附加世界书
+            if (loadedLoreSnapshot && loadedLoreSnapshot.buckets.character.length > 0) {
+                loadedLoreSnapshot.buckets.character.forEach((b) => {
+                    addBook(b, b === primaryWorld ? '角色' : '角色附加');
+                });
+            }
         }
 
         // 3. 当前聊天绑定的世界书（含本插件自动同步的 Memory_Context_xxx）
         const chatWorld = ctx && ctx.chatMetadata && ctx.chatMetadata.world_info;
-        if (chatWorld) addBook(chatWorld, '当前聊天');
+        if (chatWorld && (!Array.isArray(knownWorldNames) || knownWorldNames.length === 0 || knownWorldNames.includes(chatWorld))) {
+            addBook(chatWorld, '当前聊天');
+        } else if (!chatWorld && loadedLoreSnapshot && loadedLoreSnapshot.buckets.chat.length > 0) {
+            loadedLoreSnapshot.buckets.chat.forEach(b => addBook(b, '当前聊天'));
+        }
 
-        // 4. Persona 绑定的世界书（如开启）
+        // 4. Persona 绑定的世界书（ST 1.19.0 world-info.js:4565 使用 power_user.persona_description_lorebook）
         try {
-            const personaAvatar = ctx && ctx.user_avatar;
-            const personaLore = personaAvatar && ctx.powerUserSettings && ctx.powerUserSettings.persona_descriptions
-                && ctx.powerUserSettings.persona_descriptions[personaAvatar]
-                && ctx.powerUserSettings.persona_descriptions[personaAvatar].lorebook;
+            const pSettings = ctx && ctx.powerUserSettings;
+            const personaLore = (pSettings && pSettings.persona_description_lorebook)
+                || (ctx && ctx.user_avatar && pSettings && pSettings.persona_descriptions
+                    && pSettings.persona_descriptions[ctx.user_avatar]
+                    && pSettings.persona_descriptions[ctx.user_avatar].lorebook);
             if (personaLore) addBook(personaLore, '人设');
+            else if (loadedLoreSnapshot && loadedLoreSnapshot.buckets.persona.length > 0) {
+                loadedLoreSnapshot.buckets.persona.forEach(b => addBook(b, '人设'));
+            }
         } catch (e) { }
 
         return Array.from(bookMap.values()).map(item => ({
@@ -427,14 +508,25 @@
 
         const charObj = ctx && Array.isArray(ctx.characters) ? ctx.characters[ctx.characterId] : null;
         const charAvatar = charObj ? String(charObj.avatar || '') : '';
+        const charFileNoExt = charAvatar.replace(/\.[^.]+$/, '');
         const charName = charObj ? String(charObj.name || '') : String((ctx && ctx.name2) || '');
 
-        let matched = false;
-        if (names.length > 0 && (names.includes(charAvatar) || names.includes(charName))) {
-            matched = true;
+        if (names.length > 0) {
+            const nameIncluded = names.includes(charAvatar) || names.includes(charFileNoExt) || names.includes(charName);
+            const filtered = cf.isExclude ? nameIncluded : !nameIncluded;
+            if (filtered) return false;
         }
-        // isExclude === true 表示黑名单排除；false 表示白名单包含
-        return cf.isExclude ? !matched : matched;
+
+        if (tags.length > 0 && ctx && ctx.tagMap && charAvatar) {
+            const charTags = ctx.tagMap[charAvatar];
+            if (Array.isArray(charTags)) {
+                const tagIncluded = charTags.some(t => tags.includes(t));
+                const filtered = cf.isExclude ? tagIncluded : !tagIncluded;
+                if (filtered) return false;
+            }
+        }
+
+        return true;
     }
 
     function compileKeyMatcher(rawKey, caseSensitive, matchWholeWords, ctx) {
@@ -489,8 +581,13 @@
                 continue;
             }
 
-            // 角色过滤器（白名单/黑名单）
+            // 角色过滤器（白名单/黑名单 + 标签）
             if (!passesCharacterFilter(e, context)) continue;
+
+            // ST 1.19.0 装饰器支持：@@dont_activate 强制跳过，@@activate 强制激活
+            const decorators = Array.isArray(e.decorators) ? e.decorators : [];
+            if (decorators.includes('@@dont_activate')) continue;
+            const forceActivate = decorators.includes('@@activate');
 
             const content = String(e.content || '');
             if (!content.trim()) continue;
@@ -536,7 +633,8 @@
                 content,
                 chars: content.length,
                 tokens: estimateTokens(content),
-                constant: Boolean(e.constant),
+                constant: Boolean(e.constant) || forceActivate,
+                forceActivate,
                 selective: Boolean(e.selective),
                 selectiveLogic: Number.isFinite(Number(e.selectiveLogic)) ? Number(e.selectiveLogic) : 0,
                 probability,
@@ -642,9 +740,15 @@
         const opts = scanOptions || getWorldInfoScanSettings();
         const globalDepth = Number.isFinite(Number(opts.scanDepth)) ? Math.max(0, Math.floor(Number(opts.scanDepth))) : 2;
         const allowRecursion = Boolean(opts.recursive);
-        const maxPasses = allowRecursion
-            ? (opts.maxRecursionSteps > 0 ? Math.min(MAX_RECURSION_PASSES, opts.maxRecursionSteps) : MAX_RECURSION_PASSES)
-            : 0;
+        // ST 1.19.0 world-info.js:4764 / index.html:4766 语义：
+        // maxRecursionSteps = 0 表示不限（移动端上限 2 轮）；
+        // maxRecursionSteps = 1 表示仅初始扫描 1 轮，0 轮递归；
+        // maxRecursionSteps >= 2 表示额外递归 (maxRecursionSteps - 1) 轮。
+        const maxPasses = !allowRecursion
+            ? 0
+            : (opts.maxRecursionSteps === 0
+                ? MAX_RECURSION_PASSES
+                : Math.min(MAX_RECURSION_PASSES, Math.max(0, opts.maxRecursionSteps - 1)));
 
         const activated = [];
         const activatedKeys = new Set(); // `${world}::${uid}`
@@ -1047,6 +1151,7 @@
         lastActivatedEntries = [];
         lastSentSnapshot = null;
         lastPrediction = null;
+        loadedLoreSnapshot = null;
         clearedRequestRef = window.Gaigai.lastRequestData || null;
         exactTokenJobId++;
         bookRawCache.clear();
@@ -1069,11 +1174,16 @@
     function bindEvents() {
         if (eventsBound) return;
         const ctx = getCtx();
-        if (!ctx || !ctx.eventSource || !ctx.event_types) return;
+        const et = ctx && (ctx.eventTypes || ctx.event_types);
+        if (!ctx || !ctx.eventSource || !et) return;
 
         const es = ctx.eventSource;
-        const et = ctx.event_types;
 
+        if (et.WORLDINFO_ENTRIES_LOADED) {
+            es.on(et.WORLDINFO_ENTRIES_LOADED, (lore) => {
+                recordWorldInfoEntriesLoaded(lore);
+            });
+        }
         if (et.WORLD_INFO_ACTIVATED) {
             es.on(et.WORLD_INFO_ACTIVATED, (entries) => {
                 recordWorldInfoActivated(entries);
@@ -1111,6 +1221,7 @@
         getLastSentSnapshot,
         getLastPrediction: () => lastPrediction,
         computePrediction,
+        recordWorldInfoEntriesLoaded,
         recordWorldInfoActivated,
         onRequestCaptured,
         invalidateBookCache,
