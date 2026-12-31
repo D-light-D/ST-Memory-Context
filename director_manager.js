@@ -48,6 +48,7 @@
     let eventsBound = false;
     let outsideClickBound = false;
     let persistTimer = null;
+    let inFlightGen = false; // 标记当前单轮便签是否已在本次真实生成中上膛发送
     let activeBarTab = 'director'; // 'director' | 'preview'
     let previewEntriesTab = 'predicted'; // 'predicted' | 'sent'
     let previewRefreshSeq = 0;
@@ -246,10 +247,12 @@
 
     function loadState(fromChatData = null, sessionOverride = null) {
         const sid = sessionOverride || getSessionId();
+        const isSameSession = Boolean(sid && currentSessionId === sid);
         currentSessionId = sid;
 
         if (!sid) {
             state = createEmptyState();
+            inFlightGen = false;
             syncExtensionPrompt();
             refreshUI();
             return state;
@@ -257,15 +260,19 @@
 
         const cloudState = fromChatData ? normalizeState(fromChatData) : null;
         const localState = readLocalShadow(sid);
+        const memoryState = isSameSession ? state : null;
 
-        if (cloudState && localState) {
-            state = cloudState.updatedAt >= localState.updatedAt ? cloudState : localState;
-        } else if (cloudState) {
-            state = cloudState;
-        } else if (localState) {
-            state = localState;
+        // 同一会话内重载（例如 omsg 延迟 500ms 调用 m.load()）时，绝不能用旧存档覆盖内存里更新的输入
+        const candidates = [memoryState, cloudState, localState].filter(Boolean);
+        if (candidates.length > 0) {
+            candidates.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            state = candidates[0] === memoryState ? state : candidates[0];
         } else {
             state = createEmptyState();
+        }
+
+        if (!isSameSession) {
+            inFlightGen = false;
         }
 
         // 若加载时发现楼层已回退到 armedFloor 之前，解除旧的 armed 状态
@@ -277,6 +284,7 @@
                 state.armedUserSig = null;
                 state.armedCompleted = false;
                 state.armedReplyIndex = null;
+                inFlightGen = false;
             } else if (state.armedReplyIndex !== null && ctx.chat.length <= state.armedReplyIndex) {
                 state.armedCompleted = false;
                 state.armedReplyIndex = null;
@@ -290,6 +298,7 @@
 
     function resetForChatSwitch() {
         currentSessionId = null;
+        inFlightGen = false;
         state = createEmptyState();
         clearExtensionPrompt();
         refreshUI();
@@ -405,7 +414,9 @@
         const ctx = getCtx();
         if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
 
-        if (!isActive() || window.isSummarizing) {
+        // 注意：后台自动总结/批量填表期间（window.isSummarizing）仍保持注册，由 filter 与 inj(ev) 在总结请求中动态屏蔽，
+        // 避免用户在后台总结期间输入导演便签后 extensionPrompt 被清空、总结结束也未恢复。
+        if (!isActive()) {
             clearExtensionPrompt();
             return;
         }
@@ -474,6 +485,7 @@
         state.armedUserSig = null;
         state.armedCompleted = false;
         state.armedReplyIndex = null;
+        inFlightGen = false;
         clearExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -481,7 +493,9 @@
     }
 
     function maybeConsumeBeforeNewTurn() {
-        if (state.mode !== 'once' || state.armedFloor === null || !state.content.trim()) {
+        // 只有「已经由 AI 真实完成过至少一次回复（armedCompleted === true）」的单轮便签，
+        // 才允许在进入下一轮新消息时自动消费；尚未真正发给 AI 的便签绝对不允许被提前清空！
+        if (state.mode !== 'once' || state.armedFloor === null || !state.armedCompleted || !state.content.trim()) {
             return false;
         }
         const ctx = getCtx();
@@ -498,13 +512,32 @@
         if (window.isSummarizing) return;
         const consumed = maybeConsumeBeforeNewTurn();
         if (!consumed) {
+            // 若本轮刚上膛尚未完成 AI 回复且 USER_MESSAGE_RENDERED 晚于 GENERATION_STARTED 到达，同步更新 armedFloor 到新楼层
+            if (state.mode === 'once' && state.armedFloor !== null && !state.armedCompleted && inFlightGen) {
+                const ctx = getCtx();
+                const lastUser = getLastUserInfo(ctx && Array.isArray(ctx.chat) ? ctx.chat : []);
+                if (lastUser && lastUser.index > state.armedFloor) {
+                    state.armedFloor = lastUser.index;
+                    state.armedUserSig = lastUser.sig;
+                    persistState(false);
+                }
+            }
             syncExtensionPrompt();
         }
     }
 
+    function isNonDialogueGeneration(type, options, dryRun) {
+        if (dryRun || window.isSummarizing) return true;
+        if (type === 'quiet' || type === 'impersonate') return true;
+        if (options && typeof options === 'object') {
+            if (options.quiet_prompt || options.skipWIAN || options.automatic_trigger) return true;
+        }
+        return false;
+    }
+
     function onBeforeGenerate(type, options, dryRun) {
-        // 忽略演练、后台静默生成、总结任务以及代写用户输入(impersonate)，避免误上膛或误消费
-        if (dryRun || type === 'quiet' || type === 'impersonate' || window.isSummarizing) return;
+        // 忽略演练、后台静默生成、总结任务、代写用户输入(impersonate)及第三方 quiet/skipWIAN 触发，避免误上膛或误消费
+        if (isNonDialogueGeneration(type, options, dryRun)) return;
         const cfg = getConfig();
         if (cfg.masterSwitch === false) {
             clearExtensionPrompt();
@@ -513,6 +546,7 @@
 
         const trimmed = String(state.content || '').trim();
         if (!trimmed) {
+            inFlightGen = false;
             clearExtensionPrompt();
             return;
         }
@@ -524,30 +558,33 @@
             const isSameTurnRetry = type === 'swipe' || type === 'regenerate' || type === 'continue';
 
             if (state.armedFloor !== null) {
-                // 1. 用户发了新楼层消息 -> 立刻消费上一轮单轮便签（赶在世界书扫描前）
-                if (lastUser && lastUser.index > state.armedFloor) {
+                // 1. 已完成过上一轮回复，且用户发了新楼层消息 -> 立刻消费上一轮单轮便签（赶在世界书扫描前）
+                if (state.armedCompleted && lastUser && lastUser.index > state.armedFloor) {
                     consumeOnceNote('next_turn');
                     return;
                 }
-                // 2. 上一轮 AI 已完成回复，且本次不是重试/Swipe/继续，而是空发送让 AI 续演新楼层或群聊下一角色发言 -> 消费上一轮单轮便签
+                // 2. 已完成过上一轮回复，且本次不是重试/Swipe/继续，而是空发送让 AI 续演新楼层或群聊下一角色发言 -> 消费
                 if (!isSameTurnRetry && state.armedCompleted) {
                     consumeOnceNote('next_ai_turn');
                     return;
                 }
-                // 3. 同一轮的 Swipe / Regenerate / Continue，或上一轮 API 报错未生成完成后的重试 -> 保留单轮便签
-                if (type === 'regenerate' || type === 'swipe') {
-                    state.armedCompleted = false;
+                // 3. 同一轮的 Swipe / Regenerate / Continue，或上一轮 API 报错未完成后的重试 -> 保留并标记本轮在途
+                if (lastUser && !state.armedCompleted && lastUser.index > state.armedFloor) {
+                    state.armedFloor = lastUser.index;
+                    state.armedUserSig = lastUser.sig;
                 }
+                inFlightGen = true;
                 syncExtensionPrompt();
                 refreshUI();
                 return;
             }
 
-            // 首次为本轮上膛：绑定当前最后一条用户消息楼层（若尚无用户消息则绑定当前末尾楼层），并记录到历史指令
+            // 首次为本轮上膛：绑定当前最后一条用户消息楼层，标记为在途真实生成，并记录到历史指令
             state.armedFloor = lastUser ? lastUser.index : Math.max(0, chat.length - 1);
             state.armedUserSig = lastUser ? lastUser.sig : null;
             state.armedCompleted = false;
             state.armedReplyIndex = null;
+            inFlightGen = true;
             pushHistory(trimmed, 'once');
             persistState(false);
             syncExtensionPrompt();
@@ -565,15 +602,12 @@
     function onCharacterMessageRendered(messageId) {
         if (window.isSummarizing) return;
         const trimmed = String(state.content || '').trim();
-        if (state.mode === 'once' && trimmed) {
+        // 严格防误触：绝不把“上一轮 AI 正在流式输出/重绘时用户刚敲的新便签”错误标记为已完成！
+        // 只有本轮真实经过 onBeforeGenerate / handlePromptInjection 上膛发送过的便签（inFlightGen === true）才可转为已完成。
+        if (state.mode === 'once' && trimmed && inFlightGen && state.armedFloor !== null) {
             const ctx = getCtx();
             const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
-            const lastUser = getLastUserInfo(chat);
-            if (state.armedFloor === null) {
-                state.armedFloor = lastUser ? lastUser.index : Math.max(0, chat.length - 2);
-                state.armedUserSig = lastUser ? lastUser.sig : null;
-                pushHistory(trimmed, 'once');
-            }
+            inFlightGen = false;
             state.armedCompleted = true;
             state.armedReplyIndex = Number.isInteger(messageId) ? messageId : Math.max(0, chat.length - 1);
             persistState(false);
@@ -591,6 +625,7 @@
                 state.armedUserSig = null;
                 state.armedCompleted = false;
                 state.armedReplyIndex = null;
+                inFlightGen = false;
                 persistState(false);
                 syncExtensionPrompt();
             } else if (state.armedReplyIndex !== null && ctx.chat.length <= state.armedReplyIndex) {
@@ -698,23 +733,28 @@
             return;
         }
 
-        // 若单轮便签在进入 inj(ev) 前尚未上膛，兜底检查推进与上膛
+        // 若单轮便签在进入 inj(ev) 前尚未上膛，兜底检查推进与上膛（并标记本轮在途）
         if (state.mode === 'once') {
             if (maybeConsumeBeforeNewTurn()) {
                 stripDirectorMacro();
                 removeNativeInjectedCopy(formattedText);
                 return;
             }
+            const ctx = getCtx();
+            const lastUser = getLastUserInfo(ctx && Array.isArray(ctx.chat) ? ctx.chat : []);
             if (state.armedFloor === null) {
-                const ctx = getCtx();
-                const lastUser = getLastUserInfo(ctx && Array.isArray(ctx.chat) ? ctx.chat : []);
-                if (lastUser) {
-                    state.armedFloor = lastUser.index;
-                    state.armedUserSig = lastUser.sig;
-                    pushHistory(state.content, 'once');
-                    persistState(false);
-                }
+                state.armedFloor = lastUser ? lastUser.index : Math.max(0, ((ctx && ctx.chat) ? ctx.chat.length : 1) - 1);
+                state.armedUserSig = lastUser ? lastUser.sig : null;
+                state.armedCompleted = false;
+                state.armedReplyIndex = null;
+                pushHistory(state.content, 'once');
+                persistState(false);
+            } else if (!state.armedCompleted && lastUser && lastUser.index > state.armedFloor) {
+                state.armedFloor = lastUser.index;
+                state.armedUserSig = lastUser.sig;
+                persistState(false);
             }
+            inFlightGen = true;
         }
 
         // 2. 扫描是否存在允许替换的 {{DIRECTOR_NOTE}} 宏锚点
@@ -831,6 +871,7 @@
             state.armedUserSig = null;
             state.armedCompleted = false;
             state.armedReplyIndex = null;
+            inFlightGen = false;
         }
         syncExtensionPrompt();
         persistState(Boolean(options.immediate));
@@ -845,6 +886,7 @@
         state.armedUserSig = null;
         state.armedCompleted = false;
         state.armedReplyIndex = null;
+        inFlightGen = false;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -860,6 +902,7 @@
         state.armedUserSig = null;
         state.armedCompleted = false;
         state.armedReplyIndex = null;
+        inFlightGen = false;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();
@@ -881,6 +924,7 @@
         state.armedUserSig = null;
         state.armedCompleted = false;
         state.armedReplyIndex = null;
+        inFlightGen = false;
         syncExtensionPrompt();
         persistState(true);
         refreshUI();

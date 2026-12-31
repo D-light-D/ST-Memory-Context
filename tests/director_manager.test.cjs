@@ -457,3 +457,92 @@ test('scenario: impersonate does not arm or consume once note, and dynamic ST ma
     const dirMsgs = evDynamic.chat.filter(m => String(m.content || '').includes('【导演便签】'));
     assert.equal(dirMsgs.length, 1, 'expanded dynamic macro from setExtensionPrompt must NOT trigger duplicate fallback injection');
 });
+
+test('regression: typing a once note while previous AI reply finishes rendering or background quiet gen runs must NOT drop the note on next send', async () => {
+    const ctx = createChatContext('ChatRegress', [
+        { is_user: false, mes: '开场白' },
+        { is_user: true, mes: '第1轮用户消息' }
+    ]);
+    const { app, sandbox } = createRuntime(ctx);
+    app.m.load();
+    app.Director.init();
+
+    // 1. User types a brand-new single-turn note for the NEXT turn while AI #2 is still finishing/re-rendering
+    app.Director.setMode('once');
+    app.Director.setContent('下一轮让神秘商人推门而入', { immediate: true });
+    assert.equal(app.Director.getState().armedFloor, null);
+
+    // Previous AI reply #2 finishes rendering (or re-renders via regex/DOM redraw)
+    ctx.chat.push({ is_user: false, mes: '第1轮AI回复' });
+    app.Director.onCharacterMessageRendered(2);
+    assert.equal(app.Director.getState().armedFloor, null, 'stale CHARACTER_MESSAGE_RENDERED must NOT arm a brand-new note');
+    assert.equal(app.Director.getState().armedCompleted, false);
+
+    // 2. A background extension fires GENERATION_STARTED with quiet_prompt / skipWIAN / automatic_trigger
+    app.Director.onBeforeGenerate('normal', { quiet_prompt: 'summarize', skipWIAN: true }, false);
+    app.Director.onBeforeGenerate('normal', { automatic_trigger: true }, false);
+    assert.equal(app.Director.getState().armedFloor, null, 'background/quiet generation must NOT arm note');
+
+    // 3. User now sends their real Turn 2 message #3 -> note MUST survive and be injected into AI prompt!
+    ctx.chat.push({ is_user: true, mes: '第2轮用户消息' });
+    app.Director.onUserMessageSent();
+    assert.equal(app.Director.getState().content, '下一轮让神秘商人推门而入', 'note must NOT be consumed before AI sees it');
+    assert.ok(ctx.extensionPrompts.gg_director_note, 'extensionPrompt must still be active for Turn 2');
+
+    app.Director.onBeforeGenerate('normal', {}, false);
+    const ev = {
+        chat: [
+            { role: 'system', content: '基础人设' },
+            { role: 'user', content: '第2轮用户消息' }
+        ]
+    };
+    await app.opmt(ev);
+    assert.ok(
+        ev.chat.some(m => String(m.content || '').includes('下一轮让神秘商人推门而入')),
+        'AI prompt MUST receive the director note'
+    );
+
+    // 4. Turn 2 AI reply #4 finishes -> NOW note turns completed (green badge)
+    ctx.chat.push({ is_user: false, mes: '神秘商人推门走了进来。' });
+    app.Director.onCharacterMessageRendered(4);
+    assert.equal(app.Director.getState().armedCompleted, true, 'note should show green completed badge after Turn 2 AI finishes');
+    assert.equal(app.Director.getState().content, '下一轮让神秘商人推门而入');
+
+    // 5. Same-session reload (e.g. omsg delayed m.load) with stale cloud data must NOT overwrite newer in-memory state
+    app.Director.setContent('第3轮新便签', { immediate: false });
+    app.Director.loadState({ mode: 'once', content: '', updatedAt: 1, history: [] });
+    assert.equal(app.Director.getState().content, '第3轮新便签', 'stale cloud reload must not wipe newer in-memory note');
+
+    // 6. Typing while window.isSummarizing is true still registers setExtensionPrompt for next real turn
+    sandbox.window.isSummarizing = true;
+    app.Director.setContent('总结期间输入的新便签', { immediate: true });
+    assert.ok(ctx.extensionPrompts.gg_director_note, 'setExtensionPrompt should stay registered even while background summary runs');
+    sandbox.window.isSummarizing = false;
+});
+
+test('regression: out-of-order USER_MESSAGE_RENDERED after GENERATION_STARTED must not consume in-flight note', () => {
+    const ctx = createChatContext('ChatOrder', [
+        { is_user: false, mes: '开场白' },
+        { is_user: true, mes: '旧用户消息' },
+        { is_user: false, mes: '旧AI回复' }
+    ]);
+    const { app } = createRuntime(ctx);
+    app.m.load();
+    app.Director.init();
+
+    app.Director.setMode('once');
+    app.Director.setContent('安排暴雨来袭', { immediate: true });
+
+    // Suppose GENERATION_STARTED fires before chat.push(newUser) completes
+    app.Director.onBeforeGenerate('normal', {}, false);
+    assert.equal(app.Director.getState().armedFloor, 1);
+    assert.equal(app.Director.getState().armedCompleted, false);
+
+    // Then new user message #3 is pushed and USER_MESSAGE_RENDERED fires
+    ctx.chat.push({ is_user: true, mes: '新用户消息' });
+    app.Director.onUserMessageSent();
+
+    assert.equal(app.Director.getState().content, '安排暴雨来袭', 'in-flight note must NOT be consumed');
+    assert.equal(app.Director.getState().armedFloor, 3, 'armedFloor should sync to new user floor #3');
+    assert.ok(ctx.extensionPrompts.gg_director_note, 'extensionPrompt must stay active');
+});
