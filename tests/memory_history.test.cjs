@@ -525,10 +525,7 @@ test('unified card view classifies and renders all data tables and supports swit
         3: '全境',
     });
 
-    // Default mode is unified card view
-    assert.equal(app.config_obj.tableViewMode, 'card');
-
-    // Main story card: timeline split + collapsible overflow beyond 3 nodes
+    // Unified card view is the sole view for data tables
     const mainHtml = app.gtb(app.m.s[0], 0);
     assert.ok(mainHtml.includes('g-card-list'));
     assert.ok(mainHtml.includes('g-timeline-item'));
@@ -536,7 +533,8 @@ test('unified card view classifies and renders all data tables and supports swit
     assert.ok(mainHtml.includes('08:15 → 22:40'));
     assert.ok(mainHtml.includes('status-active'));
     assert.ok(mainHtml.includes('g-card-toggle-btn'));
-    assert.ok(mainHtml.includes('g-view-mode-toggle'));
+    assert.equal(mainHtml.includes('<table'), false);
+    assert.equal(mainHtml.includes('g-view-mode-toggle'), false);
 
     // Character profile card: name as title, age & role as chips, location in meta grid, personality/notes in sections
     const profileHtml = app.gtb(app.m.s[3], 3);
@@ -562,10 +560,4 @@ test('unified card view classifies and renders all data tables and supports swit
     });
     assert.equal(scheme4Schema.titleIdx, 0);
     assert.ok(scheme4Schema.timelineIndices.has(5));
-
-    // Switching to table view renders table with one-click switch back to card view
-    app.config_obj.tableViewMode = 'table';
-    const tableHtml = app.gtb(app.m.s[0], 0);
-    assert.ok(tableHtml.includes('<table'));
-    assert.ok(tableHtml.includes('g-view-mode-toggle'));
 });

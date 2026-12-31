@@ -100,7 +100,6 @@
         reverseView: false,            // ❌ 默认关闭倒序显示（最新行在上）
         reverseToc: false,             // 🆕 总结目录倒序显示开关
         sinkHiddenRows: false,         // 🆕 沉淀已隐藏行（绿色行沉底）
-        tableViewMode: 'card',         // 🆕 数据表视图模式：'card' 卡片视图 | 'table' 表格视图
         cardSplitTimeline: true,       // 🆕 卡片视图是否按分号自动拆分为时间轴节点
         // ==================== 🎬 导演便签配置 ====================
         directorShowBar: true,         // ✅ 在聊天输入框上方显示快捷折叠条
@@ -2022,7 +2021,6 @@
                 C.reverseView = globalConfig.reverseView !== undefined ? globalConfig.reverseView : false;
                 C.reverseToc = globalConfig.reverseToc !== undefined ? globalConfig.reverseToc : false;
                 C.sinkHiddenRows = globalConfig.sinkHiddenRows !== undefined ? globalConfig.sinkHiddenRows : false;
-                C.tableViewMode = globalConfig.tableViewMode === 'table' ? 'table' : 'card';
                 C.cardSplitTimeline = globalConfig.cardSplitTimeline !== undefined ? globalConfig.cardSplitTimeline : true;
                 // 🎬 导演便签全局配置
                 if (globalConfig.directorShowBar !== undefined) C.directorShowBar = globalConfig.directorShowBar;
@@ -2597,14 +2595,10 @@
 
     // ✨✨✨ 视图设置窗口（轻量级悬浮窗版本） ✨✨✨
     function showViewSettings() {
-        const currentRowHeight = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--g-rh')) || 24;
-
         // 🌙 获取主题配置
         const isDark = UI.darkMode;
-        const themeColor = UI.c;
-        const textColor = UI.tc || '#333333'; // 防止未定义
 
-        // 1. 创建几乎透明的遮罩层 (让用户能看到背后表格的实时变化)
+        // 1. 创建几乎透明的遮罩层 (让用户能看到背后卡片的实时变化)
         const $overlay = $('<div>', {
             id: 'gai-view-overlay',
             css: {
@@ -2662,7 +2656,7 @@
                 border: 'none',
                 fontSize: '24px',
                 cursor: 'pointer',
-                color: isDark ? '#999' : '#999',
+                color: '#999',
                 padding: '0',
                 lineHeight: '1'
             }
@@ -2670,63 +2664,6 @@
 
         $header.append($closeBtn);
         $box.append($header);
-
-        // 4. 行高调整区域
-        // 🃏 卡片视图模式开关
-        const isCardMode = C.tableViewMode !== 'table';
-        const $cardModeContainer = $('<div>', {
-            css: {
-                background: isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa',
-                padding: '12px',
-                borderRadius: '8px',
-                border: isDark ? '1px solid rgba(255,255,255,0.1)' : '1px solid #eee',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between'
-            }
-        });
-        const $cardModeLabel = $('<div>', {
-            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">🃏 卡片视图</span><br><span style="font-size:10px; color:#999;">以全宽卡片与时间线展示所有数据表</span>',
-            css: { flex: 1 }
-        });
-        const $cardModeToggle = $('<label>', {
-            css: { position: 'relative', display: 'inline-block', width: '44px', height: '24px', cursor: 'pointer' }
-        });
-        const $cardModeCheckbox = $('<input>', {
-            type: 'checkbox',
-            checked: isCardMode,
-            css: { display: 'none' }
-        });
-        const $cardModeSlider = $('<span>', {
-            css: {
-                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                backgroundColor: isCardMode ? '#4caf50' : (isDark ? '#555' : '#ccc'),
-                borderRadius: '24px', transition: 'background-color 0.3s', cursor: 'pointer'
-            }
-        });
-        const $cardModeKnob = $('<span>', {
-            css: {
-                position: 'absolute', height: '18px', width: '18px',
-                left: isCardMode ? '23px' : '3px', bottom: '3px',
-                backgroundColor: 'white', borderRadius: '50%', transition: 'left 0.3s',
-                boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
-            }
-        });
-        $cardModeSlider.append($cardModeKnob);
-        $cardModeToggle.append($cardModeCheckbox, $cardModeSlider);
-        $cardModeContainer.append($cardModeLabel, $cardModeToggle);
-        $box.append($cardModeContainer);
-
-        $cardModeCheckbox.on('change', function () {
-            const checked = $(this).is(':checked');
-            C.tableViewMode = checked ? 'card' : 'table';
-            $cardModeSlider.css('backgroundColor', checked ? '#4caf50' : (isDark ? '#555' : '#ccc'));
-            $cardModeKnob.css('left', checked ? '23px' : '3px');
-            try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
-            if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
-            m.save();
-            shw();
-        });
 
         // 📜 卡片时间轴分段开关
         const isTimelineSplit = C.cardSplitTimeline !== false;
@@ -2784,58 +2721,6 @@
             shw();
         });
 
-        // 4. 行高调整区域（表格视图生效）
-        const $sliderContainer = $('<div>', {
-            css: {
-                background: isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa',
-                padding: '12px',
-                borderRadius: '8px',
-                border: isDark ? '1px solid rgba(255,255,255,0.1)' : '1px solid #eee'
-            }
-        });
-        $sliderContainer.append(`<div style="font-size:12px; font-weight:600; margin-bottom:8px; color:var(--g-tc);">行高调整 (px)</div>`);
-
-        const $controlRow = $('<div>', {
-            css: {
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px'
-            }
-        });
-
-        // 滑块
-        const $slider = $('<input>', {
-            type: 'range',
-            min: '18',
-            max: '80',
-            value: currentRowHeight,
-            css: {
-                flex: 1,
-                cursor: 'pointer'
-            }
-        });
-
-        // 输入框
-        const $numInput = $('<input>', {
-            type: 'number',
-            min: '18',
-            max: '80',
-            value: currentRowHeight,
-            css: {
-                width: '50px',
-                textAlign: 'center',
-                padding: '4px',
-                border: isDark ? '1px solid rgba(255,255,255,0.2)' : '1px solid #ddd',
-                borderRadius: '4px',
-                background: isDark ? 'rgba(255,255,255,0.05)' : '#fff',
-                color: 'var(--g-tc)'
-            }
-        });
-
-        $controlRow.append($slider, $numInput);
-        $sliderContainer.append($controlRow);
-        $box.append($sliderContainer);
-
         // 🔃 倒序显示开关
         const $reverseContainer = $('<div>', {
             css: {
@@ -2850,7 +2735,7 @@
         });
 
         const $reverseLabel = $('<div>', {
-            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">🔃 倒序显示</span><br><span style="font-size:10px; color:#999;">最新行显示在上方</span>',
+            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">🔃 倒序显示</span><br><span style="font-size:10px; color:#999;">最新记录显示在上方</span>',
             css: { flex: 1 }
         });
 
@@ -2908,14 +2793,11 @@
             const isReversed = $(this).is(':checked');
             C.reverseView = isReversed;
 
-            // 更新开关样式
             $reverseSlider.css('backgroundColor', isReversed ? '#4caf50' : (isDark ? '#555' : '#ccc'));
             $reverseKnob.css('left', isReversed ? '23px' : '3px');
 
-            // 保存配置到 localStorage
             try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
 
-            // 保存并刷新视图
             m.save();
             shw();
         });
@@ -2934,7 +2816,7 @@
         });
 
         const $sinkLabel = $('<div>', {
-            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">👻 沉淀已隐藏行</span><br><span style="font-size:10px; color:#999;">将变绿的记录自动排在表格最下方</span>',
+            html: '<span style="font-size:12px; font-weight:600; color:var(--g-tc);">👻 沉淀已隐藏记录</span><br><span style="font-size:10px; color:#999;">将已总结变绿的卡片自动排在最下方</span>',
             css: { flex: 1 }
         });
 
@@ -2951,7 +2833,7 @@
         const $sinkSlider = $('<span>', {
             css: {
                 position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                backgroundColor: C.sinkHiddenRows ? '#4caf50' : (isDark ? '#555' : '#ccc'), // 使用绿色代表隐藏色
+                backgroundColor: C.sinkHiddenRows ? '#4caf50' : (isDark ? '#555' : '#ccc'),
                 borderRadius: '24px', transition: 'background-color 0.3s', cursor: 'pointer'
             }
         });
@@ -2968,61 +2850,21 @@
         $sinkSlider.append($sinkKnob);
         $sinkToggle.append($sinkCheckbox, $sinkSlider);
         $sinkContainer.append($sinkLabel, $sinkToggle);
-        $box.append($sinkContainer); // 添加到倒序开关的下方
+        $box.append($sinkContainer);
 
         // 沉底开关事件
         $sinkCheckbox.on('change', function () {
             const isSinked = $(this).is(':checked');
             C.sinkHiddenRows = isSinked;
 
-            // 更新开关样式 (使用绿色代表这和显隐相关)
             $sinkSlider.css('backgroundColor', isSinked ? '#4caf50' : (isDark ? '#555' : '#ccc'));
             $sinkKnob.css('left', isSinked ? '23px' : '3px');
 
-            // 保存配置到 localStorage
             try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
 
-            // 保存并刷新视图
             m.save();
             shw();
         });
-
-        // 5. 按钮区域
-        const $btnGroup = $('<div>', {
-            css: {
-                display: 'flex',
-                gap: '10px'
-            }
-        });
-
-        const btnStyle = {
-            flex: 1,
-            padding: '10px',
-            border: `1px solid ${themeColor}`,
-            borderRadius: '6px',
-            cursor: 'pointer',
-            fontSize: '12px',
-            fontWeight: '600'
-        };
-
-        const $btnResetWidth = $('<button>', {
-            text: '📐 重置列宽',
-            css: Object.assign({}, btnStyle, {
-                background: isDark ? 'rgba(255,255,255,0.05)' : 'transparent',
-                color: 'var(--g-tc)'
-            })
-        });
-
-        const $btnResetHeight = $('<button>', {
-            text: '📏 重置行高',
-            css: Object.assign({}, btnStyle, {
-                background: themeColor,
-                color: 'var(--g-tc)'
-            })
-        });
-
-        $btnGroup.append($btnResetWidth, $btnResetHeight);
-        $box.append($btnGroup);
 
         $overlay.append($box);
         $('body').append($overlay);
@@ -3057,51 +2899,6 @@
             window.visualViewport.addEventListener('resize', positionViewOverlay, { passive: true });
             window.visualViewport.addEventListener('scroll', positionViewOverlay, { passive: true });
         }
-
-        // --- 逻辑绑定 ---
-
-        // 实时更新行高
-        function updateHeight(val) {
-            const h = Math.max(18, Math.min(80, parseInt(val) || 24));
-            $slider.val(h);
-            $numInput.val(h);
-            document.documentElement.style.setProperty('--g-rh', h + 'px');
-
-            // 强制重绘(Reflow)以确保表格立即响应
-            const $tbl = $('.g-tbl-wrap table');
-            if ($tbl.length) $tbl[0].offsetHeight;
-
-            // 保存配置
-            if (!userRowHeights) userRowHeights = {};
-            userRowHeights['default'] = h;
-            m.save();
-        }
-
-        $slider.on('input', e => updateHeight(e.target.value));
-        $numInput.on('change', e => updateHeight(e.target.value));
-
-        // 按钮事件
-        $btnResetWidth.on('click', async () => {
-            if (!await customConfirm('确定重置所有列宽设置？', '确认')) return;
-            userColWidths = {};
-            m.save();
-            await customAlert('列宽已重置，表格将刷新', '成功');
-            $overlay.remove();
-            shw();
-        });
-
-        $btnResetHeight.on('click', async () => {
-            if (!await customConfirm('确定重置所有自定义行高？\n(将恢复为默认 24px)', '确认')) return;
-
-            // 1. 重置全局变量为 24px
-            updateHeight(24);
-            // 2. 清空保存的自定义行高数据
-            userRowHeights = {};
-            // 3. ✨✨✨ 核心修复：强制移除所有单元格的内联高度样式 ✨✨✨
-            $('.g-tbl-wrap td').css('height', '');
-            m.save();
-            if (typeof toastr !== 'undefined') toastr.success('所有行高已重置', '视图设置');
-        });
 
         // 点击遮罩关闭
         $overlay.on('click', e => {
@@ -5951,8 +5748,8 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
 
                 updateCurrentSnapshot();
 
-                // ✅ 修复：限定范围，只更新当前表格(g-tbc data-i=ti)里面的那个格子；卡片模式下整表刷新以同步时间轴与折叠统计
-                if (C.tableViewMode !== 'table' && ti !== m.s.length - 1) {
+                // 卡片视图下整表刷新以同步时间轴与折叠统计
+                if (ti !== m.s.length - 1) {
                     refreshTable(ti);
                 } else {
                     $(`.g-tbc[data-i="${ti}"] .g-e[data-r="${ri}"][data-c="${ci}"]`).text(newValue);
@@ -6650,9 +6447,6 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                     <div class="g-card-toolbar-right">
                         ${timelineBtnHtml}
                         ${collapseBtnsHtml}
-                        <button type="button" class="g-card-tool-btn g-view-mode-toggle" data-ti="${ti}" title="切换为传统表格视图">
-                            <i class="fa-solid fa-table"></i> ⇄ 表格
-                        </button>
                     </div>
                 </div>
                 <div class="g-card-list">${cardsHtml}</div>
@@ -6665,136 +6459,8 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             return renderBookUI(s, ti);
         }
 
-        // 默认所有数据表使用统一卡片视图，可一键切回传统表格视图
-        if (C.tableViewMode !== 'table') {
-            return renderCardUI(s, ti);
-        }
-
-        // 其他表格使用原来的表格视图
-        const v = ti === 0 ? '' : 'display:none;';
-        const hasData = s.r.length > 0; // ✅ Check if table has rows
-
-        let h = `<div class="g-tbc" data-i="${ti}" style="${v}">`;
-        h += `<div class="g-card-toolbar g-table-subbar">
-            <div class="g-card-toolbar-left">
-                <span class="g-card-count">表格视图 · 共 ${s.r.length} 行（双击单元格可大框编辑）</span>
-            </div>
-            <div class="g-card-toolbar-right">
-                <button type="button" class="g-card-tool-btn g-view-mode-toggle" data-ti="${ti}" title="切回统一卡片视图">
-                    <i class="fa-solid fa-layer-group"></i> ⇄ 卡片视图
-                </button>
-            </div>
-        </div>`;
-        h += '<div class="g-tbl-wrap"><table>';
-
-        // 表头 (保留列宽拖拽)
-        h += '<thead class="g-sticky"><tr>';
-        h += '<th class="g-col-num" style="width:40px; min-width:40px; max-width:40px;">';
-        h += '<input type="checkbox" class="g-select-all" data-ti="' + ti + '">';
-        h += '</th>';
-
-        // ✅✅✅ 把这段补回来！这是生成列标题的！
-        // 🔄 前缀规则：# = 覆盖模式（Overwrite），无前缀 = 追加模式（Append）
-        s.c.forEach((c, ci) => {
-            const width = getColWidth(ti, c) || 100;
-            const isOverwrite = c.trim().startsWith('#');
-            const displayName = isOverwrite ? c.replace('#', '') : c;
-            const modeTitle = isOverwrite ? '[🔄 覆盖模式] Overwrite Mode' : '[➕ 追加模式] Append Mode';
-
-            h += `<th style="width:${width}px;" data-ti="${ti}" data-col="${ci}" data-col-name="${esc(c)}" title="${modeTitle}">
-            ${esc(displayName)}
-            <div class="g-col-resizer" data-ti="${ti}" data-ci="${ci}" data-col-name="${esc(c)}" title="拖拽调整列宽"></div>
-        </th>`;
-        });
-
-        // ✅ Only show Ops Column Header if there is data
-        if (hasData) {
-            h += '<th class="g-col-ops"></th>';
-        }
-
-        h += '</tr></thead><tbody>'
-
-        // 表格内容
-        if (!hasData) {
-            // ✅ Fix colspan: RowNum(1) + DataColumns(s.c.length)
-            h += `<tr class="g-emp"><td colspan="${s.c.length + 1}">暂无数据</td></tr>`;
-        } else {
-            // ✅ 智能视图排序逻辑：支持沉底与倒序混合
-            const renderRows = () => {
-                // 1. 生成原始索引数组
-                let indices = Array.from({ length: s.r.length }, (_, i) => i);
-
-                if (C.sinkHiddenRows) {
-                    // 2. 分离：未隐藏(白色) 和 已隐藏(绿色)
-                    let visible = indices.filter(ri => !isSummarized(ti, ri));
-                    let hidden = indices.filter(ri => isSummarized(ti, ri));
-
-                    // 3. 如果开启了倒序，各自块内倒序
-                    if (C.reverseView) {
-                        visible.reverse();
-                        hidden.reverse();
-                    }
-
-                    // 4. 拼接：显示的在上，隐藏的在下
-                    indices = [...visible, ...hidden];
-                } else {
-                    // 如果没开启沉底，只处理倒序
-                    if (C.reverseView) {
-                        indices.reverse();
-                    }
-                }
-
-                // 5. 按计算好的顺序进行渲染
-                indices.forEach(ri => renderRow(ri));
-            };
-
-            // 渲染单行的函数（保持 data-r 为真实索引）
-            const renderRow = (ri) => {
-                const rw = s.r[ri];
-                const summarizedClass = isSummarized(ti, ri) ? ' g-summarized' : '';
-                h += `<tr data-r="${ri}" data-ti="${ti}" class="g-row${summarizedClass}">`;
-
-                // ✅ 读取当前行的保存高度
-                const rh = userRowHeights[ti] && userRowHeights[ti][ri];
-                const heightStyle = rh ? `height:${rh}px !important;` : '';
-
-                // 1. 左侧行号列 (带行高拖拽)
-                h += `<td class="g-col-num" style="width:40px; min-width:40px; max-width:40px; ${heightStyle}">
-                <div class="g-n">
-                    <input type="checkbox" class="g-row-select" data-r="${ri}">
-                    <div>${ri + 1}</div>
-                    <div class="g-row-resizer" data-ti="${ti}" data-r="${ri}" title="拖拽调整行高"></div>
-                </div>
-            </td>`;
-
-                // ✅ 数据列
-                s.c.forEach((c, ci) => {
-                    const val = rw[ci] || '';
-
-                    // ✨【恢复直接编辑功能】
-                    // ⚠️ 注意：<td> 不设置 width，只由 <th> 控制列宽，避免"拉长后无法缩回"的 Bug
-                    h += `<td style="${heightStyle}" data-ti="${ti}" data-col="${ci}">
-    <div class="g-e" contenteditable="true" spellcheck="false" data-r="${ri}" data-c="${ci}">${esc(val)}</div>
-    <div class="g-row-resizer" data-ti="${ti}" data-r="${ri}" title="拖拽调整行高"></div>
-</td>`;
-                });
-
-                // ✅ 新增：隐形操作列
-                h += `<td class="g-col-ops">
-                <div class="g-ops-wrap">
-                    <button class="g-btn-op up" data-ti="${ti}" data-r="${ri}">↑</button>
-                    <button class="g-btn-op down" data-ti="${ti}" data-r="${ri}">↓</button>
-                </div>
-            </td>`;
-
-                h += '</tr>';
-            };
-
-            // 执行渲染
-            renderRows();
-        }
-        h += '</tbody></table></div></div>';
-        return h;
+        // 所有数据表统一使用卡片视图
+        return renderCardUI(s, ti);
     }
 
     let selectedRow = null;
@@ -6920,15 +6586,6 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
             if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
             refreshTable(ti);
-        });
-
-        $('#gai-main-pop').off('click', '.g-view-mode-toggle').on('click', '.g-view-mode-toggle', function (e) {
-            e.preventDefault();
-            e.stopPropagation();
-            C.tableViewMode = C.tableViewMode === 'table' ? 'card' : 'table';
-            try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (err) { }
-            if (typeof saveAllSettingsToCloud === 'function') saveAllSettingsToCloud().catch(() => { });
-            shw();
         });
 
         $('#gai-main-pop').off('click', '.g-card-edit-btn').on('click', '.g-card-edit-btn', function (e) {
