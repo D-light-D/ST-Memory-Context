@@ -972,12 +972,53 @@
         }).join('');
     }
 
+    const scrollHideTimers = new WeakMap();
+
+    function clearAllScrollIndicators($bar) {
+        if (!$bar || !$bar.length) return;
+        $bar.find('.gg-dir-pane, #gg-dir-bar-input').each(function () {
+            const timer = scrollHideTimers.get(this);
+            if (timer) {
+                clearTimeout(timer);
+                scrollHideTimers.delete(this);
+            }
+            if (this && this.classList) {
+                this.classList.remove('gg-is-scrolling');
+            }
+        });
+    }
+
+    function bindAutoHideScrollbar($bar) {
+        if (!$bar || !$bar.length) return;
+        $bar.find('.gg-dir-pane, #gg-dir-bar-input').each(function () {
+            const el = this;
+            if (!el || typeof el.addEventListener !== 'function') return;
+            el.addEventListener('scroll', () => {
+                if (el.scrollHeight <= el.clientHeight + 1) {
+                    el.classList.remove('gg-is-scrolling');
+                    return;
+                }
+                el.classList.add('gg-is-scrolling');
+                const prevTimer = scrollHideTimers.get(el);
+                if (prevTimer) clearTimeout(prevTimer);
+                const nextTimer = setTimeout(() => {
+                    el.classList.remove('gg-is-scrolling');
+                    scrollHideTimers.delete(el);
+                }, 700);
+                scrollHideTimers.set(el, nextTimer);
+            }, { passive: true });
+        });
+    }
+
     function setBarCollapsed(collapsed) {
         const cfg = getConfig();
         const next = Boolean(collapsed);
         if (Boolean(cfg.directorBarCollapsed) === next) return;
         cfg.directorBarCollapsed = next;
         saveGlobalConfig(false);
+        if (next && typeof $ !== 'undefined') {
+            clearAllScrollIndicators($('#gg-director-bar'));
+        }
         refreshQuickBar();
         if (!next && activeBarTab === 'preview') {
             refreshPreviewPanel(false);
@@ -989,6 +1030,9 @@
     function setActiveBarTab(tabName) {
         const nextTab = (tabName === 'preview' || tabName === 'api') ? tabName : 'director';
         activeBarTab = nextTab;
+        if (typeof $ !== 'undefined') {
+            clearAllScrollIndicators($('#gg-director-bar'));
+        }
         refreshQuickBar();
         if (nextTab === 'preview') {
             refreshPreviewPanel(false);
@@ -1326,6 +1370,8 @@
                 $bar.find('#gg-dir-bar-input').focus();
             }
         });
+
+        bindAutoHideScrollbar($bar);
     }
 
     function refreshQuickBar(options = {}) {

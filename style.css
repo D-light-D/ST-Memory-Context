@@ -2960,13 +2960,16 @@ th.g-col-ops {
     font-size: 11.5px;
 }
 
-/* 展开内容区 */
+/* 展开内容区（三页签统一固定高度，切换不跳动） */
 .gg-dir-bar-bd {
     padding: 6px 10px 8px 10px;
     border-top: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.2));
     display: flex;
     flex-direction: column;
     gap: 6px;
+    height: 260px;
+    box-sizing: border-box;
+    overflow: hidden;
 }
 
 .gg-dir-bar-controls {
@@ -2974,6 +2977,7 @@ th.g-col-ops {
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+    flex-shrink: 0;
 }
 
 .gg-dir-ctrl-spacer {
@@ -3047,6 +3051,8 @@ th.g-col-ops {
     align-items: flex-end;
     justify-content: space-between;
     gap: 8px;
+    flex-shrink: 0;
+    margin-top: auto;
 }
 
 .gg-dir-bar-ft .gg-dir-chips {
@@ -3333,6 +3339,7 @@ th.g-col-ops {
 
     .gg-dir-bar-bd {
         padding: 6px 8px 8px 8px;
+        height: min(250px, 38dvh);
     }
 
     .gg-dir-field.gg-dir-field-sm {
@@ -3373,10 +3380,17 @@ th.g-col-ops {
 .gg-dir-bar-tabs {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
     gap: 5px;
     padding-bottom: 5px;
     border-bottom: 1px dashed rgba(148, 163, 184, 0.28);
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.gg-dir-bar-tabs::-webkit-scrollbar {
+    display: none;
 }
 
 .gg-dir-bar-tab {
@@ -3391,6 +3405,8 @@ th.g-col-ops {
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
     opacity: 0.72;
     transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
 }
@@ -3410,13 +3426,63 @@ th.g-col-ops {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-right: 2px;
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+}
+
+.gg-dir-pane.gg-is-scrolling {
+    scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+
+.gg-dir-pane::-webkit-scrollbar,
+#gg-dir-bar-input::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+}
+
+.gg-dir-pane::-webkit-scrollbar-track,
+#gg-dir-bar-input::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.gg-dir-pane::-webkit-scrollbar-thumb,
+#gg-dir-bar-input::-webkit-scrollbar-thumb {
+    background-color: transparent;
+    border-radius: 999px;
+}
+
+.gg-dir-pane.gg-is-scrolling::-webkit-scrollbar-thumb,
+#gg-dir-bar-input.gg-is-scrolling::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.55);
+}
+
+#gg-dir-bar-input {
+    flex: 1 0 76px;
+    min-height: 76px;
+    max-height: 140px;
+    resize: none;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+}
+
+#gg-dir-bar-input.gg-is-scrolling {
+    scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
 }
 
 .gg-stat-pane {
-    max-height: 280px;
-    overflow-y: auto;
-    padding-right: 2px;
     gap: 8px;
+}
+
+.gg-stat-pane > * {
+    flex-shrink: 0;
 }
 
 .gg-stat-grid {
@@ -3687,12 +3753,18 @@ th.g-col-ops {
 }
 
 @media (max-width: 600px) {
-    .gg-stat-grid {
-        grid-template-columns: 1fr;
+    .gg-dir-bar-tabs {
+        gap: 4px;
     }
 
-    .gg-stat-pane {
-        max-height: 240px;
+    .gg-dir-bar-tab {
+        padding: 3px 7px;
+        font-size: 11px;
+        gap: 4px;
+    }
+
+    .gg-stat-grid {
+        grid-template-columns: 1fr;
     }
 }
 
@@ -3702,8 +3774,6 @@ th.g-col-ops {
    ======================================================================== */
 
 .gg-api-pane {
-    max-height: 260px;
-    overflow-y: auto;
     gap: 8px;
 }
 
@@ -3711,6 +3781,7 @@ th.g-col-ops {
     display: flex;
     flex-direction: column;
     gap: 5px;
+    flex-shrink: 0;
 }
 
 .gg-api-empty {
@@ -3794,6 +3865,8 @@ th.g-col-ops {
     align-items: center;
     justify-content: flex-end;
     padding-top: 2px;
+    flex-shrink: 0;
+    margin-top: auto;
 }
 
 .gg-api-add-btn {
