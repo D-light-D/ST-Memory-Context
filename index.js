@@ -110,7 +110,14 @@
         directorTemplate: '【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）',
         // ==================== ⚡ API 快切配置 ====================
         apiQuickProfiles: [],          // 已保存的 SillyTavern API 快切配置列表（不含预设）
-        apiQuickActiveId: ''           // 最近切换激活的配置 ID
+        apiQuickActiveId: '',          // 最近切换激活的配置 ID
+        // ==================== 🔁 自动重试配置 ====================
+        autoRetryEnabled: true,        // 自动重试总开关
+        autoRetryOnError: true,        // 请求出错自动重试
+        autoRetryOnShort: true,        // 消息过短自动重试
+        autoRetryMinChars: 50,         // 消息过短字数阈值（剔除记忆/思维链标签后）
+        autoRetryMaxCount: 2,          // 最大重试次数（默认 2 次）
+        autoRetryDelaySec: 2           // 重试延迟秒数（默认 2 秒）
     };
 
     // ==================== API配置对象 ====================
@@ -2035,6 +2042,13 @@
                 // ⚡ API 快切全局配置
                 if (Array.isArray(globalConfig.apiQuickProfiles)) C.apiQuickProfiles = globalConfig.apiQuickProfiles;
                 if (typeof globalConfig.apiQuickActiveId === 'string') C.apiQuickActiveId = globalConfig.apiQuickActiveId;
+                // 🔁 自动重试全局配置
+                if (typeof globalConfig.autoRetryEnabled === 'boolean') C.autoRetryEnabled = globalConfig.autoRetryEnabled;
+                if (typeof globalConfig.autoRetryOnError === 'boolean') C.autoRetryOnError = globalConfig.autoRetryOnError;
+                if (typeof globalConfig.autoRetryOnShort === 'boolean') C.autoRetryOnShort = globalConfig.autoRetryOnShort;
+                if (globalConfig.autoRetryMinChars !== undefined) C.autoRetryMinChars = globalConfig.autoRetryMinChars;
+                if (globalConfig.autoRetryMaxCount !== undefined) C.autoRetryMaxCount = globalConfig.autoRetryMaxCount;
+                if (globalConfig.autoRetryDelaySec !== undefined) C.autoRetryDelaySec = globalConfig.autoRetryDelaySec;
 
                 if (globalApiConfig.summarySource !== undefined) API_CONFIG.summarySource = globalApiConfig.summarySource;
                 else API_CONFIG.summarySource = 'chat';
@@ -13648,6 +13662,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         window.Gaigai.WI?.resetState();
         window.Gaigai.Director?.resetForChatSwitch?.();
         window.Gaigai.StatusPreview?.resetForChatSwitch?.();
+        window.Gaigai.AutoRetry?.resetForChatSwitch?.();
         memoryHistory = null;
         snapshotHistory = {};
         processedMessageSignatures = {};
@@ -14701,6 +14716,12 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                 return originalFetch.apply(this, args);
                             }
 
+                            const runObservedFetch = () => {
+                                const p = originalFetch.apply(this, args);
+                                try { window.Gaigai.AutoRetry?.observeFetchPromise?.(p, args[1]); } catch (_) { }
+                                return p;
+                            };
+
                             try {
                                 const bodyObj = JSON.parse(args[1].body);
                                 const requestChat = Array.isArray(bodyObj.messages)
@@ -14733,7 +14754,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                         : (Array.isArray(bodyObj.contents) ? bodyObj.contents : requestChat));
 
                                 if (phoneSignal && phoneSignal.allowVector === false) {
-                                    return originalFetch.apply(this, args);
+                                    return runObservedFetch();
                                 }
 
                                 const vectorText = await executeVectorSearch(
@@ -14743,7 +14764,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                 );
 
                                 if (!vectorText) {
-                                    return originalFetch.apply(this, args);
+                                    return runObservedFetch();
                                 }
 
                                 const { injected, meta } = injectVectorIntoRequestBody(bodyObj, vectorText);
@@ -14757,7 +14778,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                 console.warn('⚠️ [Fetch Hijack-Modern] 请求体兜底注入失败，已跳过:', e);
                             }
 
-                            return originalFetch.apply(this, args);
+                            return runObservedFetch();
                         };
 
                         window.Gaigai.__fetchHijacked = true;
@@ -14970,7 +14991,11 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                             }
 
                             // 继续执行原始请求（使用原始或修改后的参数）
-                            return originalFetch.apply(this, args);
+                            const fetchPromise = originalFetch.apply(this, args);
+                            if (isTextGeneration && !window.isSummarizing) {
+                                try { window.Gaigai.AutoRetry?.observeFetchPromise?.(fetchPromise, args[1]); } catch (_) { }
+                            }
+                            return fetchPromise;
                         };
 
                         window.Gaigai.__fetchHijacked = true;
@@ -15023,6 +15048,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         setTimeout(hideMemoryTags, 1000);
         window.Gaigai.StatusPreview?.init?.();
         window.Gaigai.ApiSwitcher?.init?.();
+        window.Gaigai.AutoRetry?.init?.();
         window.Gaigai.Director?.init?.();
         console.log('✅ 记忆表格 v' + V + ' 已就绪');
 
@@ -15170,6 +15196,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                                                 const directorManagerUrl = `${EXTENSION_PATH}/director_manager.js`;
                                                                 const statusPreviewUrl = `${EXTENSION_PATH}/status_preview.js`;
                                                                 const apiSwitcherUrl = `${EXTENSION_PATH}/api_switcher.js`;
+                                                                const autoRetryUrl = `${EXTENSION_PATH}/auto_retry.js`;
                                                                 const loadDirectorAndNext = function () {
                                                                     $.getScript(directorManagerUrl)
                                                                         .done(function () {
@@ -15181,15 +15208,26 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                                                             loadPhoneAdapterAndInit();
                                                                         });
                                                                 };
+                                                                const loadAutoRetryAndNext = function () {
+                                                                    $.getScript(autoRetryUrl)
+                                                                        .done(function () {
+                                                                            console.log('✅ [Loader] auto_retry.js 加载成功');
+                                                                            loadDirectorAndNext();
+                                                                        })
+                                                                        .fail(function () {
+                                                                            console.warn('⚠️ [Loader] auto_retry.js 加载失败（可选模块，继续初始化）');
+                                                                            loadDirectorAndNext();
+                                                                        });
+                                                                };
                                                                 const loadApiSwitcherAndNext = function () {
                                                                     $.getScript(apiSwitcherUrl)
                                                                         .done(function () {
                                                                             console.log('✅ [Loader] api_switcher.js 加载成功');
-                                                                            loadDirectorAndNext();
+                                                                            loadAutoRetryAndNext();
                                                                         })
                                                                         .fail(function () {
                                                                             console.warn('⚠️ [Loader] api_switcher.js 加载失败（可选模块，继续初始化）');
-                                                                            loadDirectorAndNext();
+                                                                            loadAutoRetryAndNext();
                                                                         });
                                                                 };
                                                                 $.getScript(statusPreviewUrl)

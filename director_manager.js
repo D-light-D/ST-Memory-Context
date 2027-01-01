@@ -1030,11 +1030,13 @@
             refreshPreviewPanel(false);
         } else if (!next && activeBarTab === 'api') {
             window.Gaigai.ApiSwitcher?.refreshPanel?.();
+        } else if (!next && activeBarTab === 'retry') {
+            window.Gaigai.AutoRetry?.refreshPanel?.();
         }
     }
 
     function setActiveBarTab(tabName) {
-        const nextTab = (tabName === 'preview' || tabName === 'api') ? tabName : 'director';
+        const nextTab = (tabName === 'preview' || tabName === 'api' || tabName === 'retry') ? tabName : 'director';
         activeBarTab = nextTab;
         if (typeof $ !== 'undefined') {
             clearAllScrollIndicators($('#gg-director-bar'));
@@ -1044,6 +1046,8 @@
             refreshPreviewPanel(false);
         } else if (nextTab === 'api') {
             window.Gaigai.ApiSwitcher?.refreshPanel?.();
+        } else if (nextTab === 'retry') {
+            window.Gaigai.AutoRetry?.refreshPanel?.();
         }
     }
 
@@ -1235,7 +1239,7 @@
                 const $bar = $('#gg-director-bar');
                 if (!$bar.length || !$bar.is(':visible')) return;
                 const target = e.target;
-                if (target && $(target).closest('#gg-director-bar, #gg-api-dialog-ov, .g-ov').length > 0) return;
+                if (target && $(target).closest('#gg-director-bar, #gg-api-dialog-ov, #gg-retry-toast, .g-ov').length > 0) return;
                 setBarCollapsed(true);
             });
             outsideClickBound = true;
@@ -1272,14 +1276,17 @@
                 <div class="gg-dir-bar-drawer" id="gg-dir-bar-drawer" aria-hidden="true">
                 <div class="gg-dir-bar-bd" id="gg-dir-bar-bd">
                     <div class="gg-dir-bar-tabs">
-                        <button type="button" class="gg-dir-bar-tab is-active" data-tab="director">
-                            <i class="fa-solid fa-clapperboard"></i> 导演便签
+                        <button type="button" class="gg-dir-bar-tab is-active" data-tab="director" title="导演便签">
+                            <i class="fa-solid fa-clapperboard"></i> 导演
                         </button>
-                        <button type="button" class="gg-dir-bar-tab" data-tab="preview">
-                            <i class="fa-solid fa-chart-simple"></i> Token &amp; 世界书
+                        <button type="button" class="gg-dir-bar-tab" data-tab="preview" title="Token 与世界书状态">
+                            <i class="fa-solid fa-chart-simple"></i> 状态
                         </button>
-                        <button type="button" class="gg-dir-bar-tab" data-tab="api">
-                            <i class="fa-solid fa-bolt"></i> API快切
+                        <button type="button" class="gg-dir-bar-tab" data-tab="api" title="API 快切">
+                            <i class="fa-solid fa-bolt"></i> API
+                        </button>
+                        <button type="button" class="gg-dir-bar-tab" data-tab="retry" title="自动重试设置">
+                            <i class="fa-solid fa-rotate-right"></i> 重试
                         </button>
                         <div class="gg-dir-ctrl-spacer"></div>
                         <button type="button" id="gg-dir-preview-refresh" class="gg-dir-mini-btn" style="display:none;" title="重新读取世界书并刷新预测">
@@ -1312,6 +1319,7 @@
                     </div>
                     <div id="gg-dir-pane-preview" class="gg-dir-pane gg-stat-pane" style="display:none;"></div>
                     <div id="gg-dir-pane-api" class="gg-dir-pane gg-api-pane" style="display:none;"></div>
+                    <div id="gg-dir-pane-retry" class="gg-dir-pane gg-retry-pane" style="display:none;"></div>
                 </div>
                 </div>
             </div>`;
@@ -1449,16 +1457,18 @@
             $hdToken.hide();
         }
 
-        // 三页签切换状态
+        // 四页签切换状态
         const isDirectorTab = activeBarTab === 'director';
         const isPreviewTab = activeBarTab === 'preview';
         const isApiTab = activeBarTab === 'api';
+        const isRetryTab = activeBarTab === 'retry';
         $bar.find('.gg-dir-bar-tab').each(function () {
             $(this).toggleClass('is-active', $(this).data('tab') === activeBarTab);
         });
         $bar.find('#gg-dir-pane-director').toggle(isDirectorTab);
         $bar.find('#gg-dir-pane-preview').toggle(isPreviewTab);
         $bar.find('#gg-dir-pane-api').toggle(isApiTab);
+        $bar.find('#gg-dir-pane-retry').toggle(isRetryTab);
         $bar.find('#gg-dir-preview-refresh').toggle(isPreviewTab);
 
         $bar.find('.gg-dir-mode-btn').each(function () {
