@@ -2842,6 +2842,7 @@ th.g-col-ops {
 
 /* ----- 1. 输入框上方折叠条 ----- */
 .gg-dir-bar {
+    --gg-dir-drawer-h: 260px;
     width: 100%;
     margin: 0 0 6px 0;
     border-radius: 10px;
@@ -2906,7 +2907,13 @@ th.g-col-ops {
     font-size: 13px;
     opacity: 0.85;
     flex-shrink: 0;
-    transition: transform 0.18s ease, opacity 0.18s ease;
+    transform: rotate(0deg);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+    will-change: transform;
+}
+
+.gg-dir-bar:not(.is-collapsed) .gg-dir-hd-chevron {
+    transform: rotate(180deg);
 }
 
 .gg-dir-bar-hd:hover .gg-dir-hd-chevron {
@@ -2960,16 +2967,48 @@ th.g-col-ops {
     font-size: 11.5px;
 }
 
-/* 展开内容区（三页签统一固定高度，切换不跳动） */
+/* 抽屉裁剪层：固定目标高度，平滑展开/收起且零内部重排 */
+.gg-dir-bar-drawer {
+    height: var(--gg-dir-drawer-h);
+    opacity: 1;
+    visibility: visible;
+    overflow: hidden;
+    will-change: height, opacity;
+    transition:
+        height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.22s ease,
+        visibility 0s linear 0s;
+}
+
+.gg-dir-bar.is-collapsed .gg-dir-bar-drawer {
+    height: 0;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+        height 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+        opacity 0.18s ease,
+        visibility 0s linear 0.24s;
+}
+
+/* 展开内容区（三页签统一固定高度，随抽屉做轻位移，避免每帧重排） */
 .gg-dir-bar-bd {
     padding: 6px 10px 8px 10px;
     border-top: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.2));
     display: flex;
     flex-direction: column;
     gap: 6px;
-    height: 260px;
+    height: var(--gg-dir-drawer-h);
     box-sizing: border-box;
     overflow: hidden;
+    transform: translateY(0);
+    will-change: transform;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gg-dir-bar.is-collapsed .gg-dir-bar-bd {
+    transform: translateY(8px);
+    transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .gg-dir-bar-controls {
@@ -3337,9 +3376,12 @@ th.g-col-ops {
         padding: 5px 8px;
     }
 
+    .gg-dir-bar {
+        --gg-dir-drawer-h: min(250px, 38dvh);
+    }
+
     .gg-dir-bar-bd {
         padding: 6px 8px 8px 8px;
-        height: min(250px, 38dvh);
     }
 
     .gg-dir-field.gg-dir-field-sm {
@@ -3436,6 +3478,30 @@ th.g-col-ops {
     box-sizing: border-box;
     scrollbar-width: thin;
     scrollbar-color: transparent transparent;
+    animation: ggDirPaneFade 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ggDirPaneFade {
+    from {
+        opacity: 0;
+        transform: translateY(3px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .gg-dir-bar-drawer,
+    .gg-dir-bar-bd,
+    .gg-dir-hd-chevron {
+        transition: none !important;
+    }
+
+    .gg-dir-pane {
+        animation: none !important;
+    }
 }
 
 .gg-dir-pane.gg-is-scrolling {

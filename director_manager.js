@@ -1018,6 +1018,12 @@
         saveGlobalConfig(false);
         if (next && typeof $ !== 'undefined') {
             clearAllScrollIndicators($('#gg-director-bar'));
+            if (typeof document !== 'undefined' && document.activeElement) {
+                const $drawer = $('#gg-dir-bar-drawer');
+                if ($drawer.length && $drawer[0] && $drawer[0].contains(document.activeElement)) {
+                    document.activeElement.blur();
+                }
+            }
         }
         refreshQuickBar();
         if (!next && activeBarTab === 'preview') {
@@ -1263,7 +1269,8 @@
                         <span id="gg-dir-hd-token" class="gg-dir-hd-token" style="display:none;"></span>
                     </span>
                 </button>
-                <div class="gg-dir-bar-bd" id="gg-dir-bar-bd" style="display:none;">
+                <div class="gg-dir-bar-drawer" id="gg-dir-bar-drawer" aria-hidden="true">
+                <div class="gg-dir-bar-bd" id="gg-dir-bar-bd">
                     <div class="gg-dir-bar-tabs">
                         <button type="button" class="gg-dir-bar-tab is-active" data-tab="director">
                             <i class="fa-solid fa-clapperboard"></i> 导演便签
@@ -1306,6 +1313,7 @@
                     <div id="gg-dir-pane-preview" class="gg-dir-pane gg-stat-pane" style="display:none;"></div>
                     <div id="gg-dir-pane-api" class="gg-dir-pane gg-api-pane" style="display:none;"></div>
                 </div>
+                </div>
             </div>`;
 
             $anchor.before(html);
@@ -1325,8 +1333,18 @@
             e.stopPropagation();
             const cfg = getConfig();
             setBarCollapsed(!cfg.directorBarCollapsed);
-            if (!cfg.directorBarCollapsed && activeBarTab === 'director') {
-                setTimeout(() => $bar.find('#gg-dir-bar-input').focus(), 20);
+            const ctx = getCtx();
+            const isMobileView = Boolean(
+                (ctx && typeof ctx.isMobile === 'function' && ctx.isMobile()) ||
+                (typeof window !== 'undefined' && window.innerWidth <= 768)
+            );
+            if (!cfg.directorBarCollapsed && activeBarTab === 'director' && !isMobileView) {
+                setTimeout(() => {
+                    const inputEl = $bar.find('#gg-dir-bar-input')[0];
+                    if (inputEl && typeof inputEl.focus === 'function') {
+                        try { inputEl.focus({ preventScroll: true }); } catch (_) { inputEl.focus(); }
+                    }
+                }, 220);
             }
         });
 
@@ -1447,10 +1465,7 @@
             $(this).toggleClass('is-selected', $(this).data('mode') === state.mode);
         });
 
-        $bar.find('#gg-dir-bar-bd').toggle(!isCollapsed);
-        $bar.find('#gg-dir-bar-chevron-icon')
-            .toggleClass('fa-chevron-up', isCollapsed)
-            .toggleClass('fa-chevron-down', !isCollapsed);
+        $bar.find('#gg-dir-bar-drawer').attr('aria-hidden', isCollapsed ? 'true' : 'false');
 
         if (!options.skipBarTextarea) {
             const $input = $bar.find('#gg-dir-bar-input');
