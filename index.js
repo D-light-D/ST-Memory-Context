@@ -111,6 +111,7 @@
         // ==================== ⚡ API 快切配置 ====================
         apiQuickProfiles: [],          // 已保存的 SillyTavern API 快切配置列表（不含预设）
         apiQuickActiveId: '',          // 最近切换激活的配置 ID
+        apiQuickUpdatedAt: 0,          // API 快切配置最后修改时间戳（防多端时钟偏差漏同步）
         // ==================== 🔁 自动重试配置 ====================
         autoRetryEnabled: true,        // 自动重试总开关
         autoRetryOnError: true,        // 请求出错自动重试
@@ -827,7 +828,18 @@
      * @returns {Promise<string>} CSRF令牌
      */
     async function getCsrfToken() {
-        // 尝试从全局变量获取（兼容部分酒馆版本）
+        // 优先从 SillyTavern 1.19.0 Context 获取官方请求头中的 CSRF Token
+        try {
+            if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
+                const stCtx = SillyTavern.getContext();
+                if (stCtx && typeof stCtx.getRequestHeaders === 'function') {
+                    const ctxHeaders = stCtx.getRequestHeaders();
+                    if (ctxHeaders && ctxHeaders['X-CSRF-Token']) return ctxHeaders['X-CSRF-Token'];
+                }
+            }
+        } catch (e) { }
+
+        // 尝试从全局变量获取（兼容旧版酒馆）
         if (typeof window.getRequestHeaders === 'function') {
             const headers = window.getRequestHeaders();
             if (headers['X-CSRF-Token']) return headers['X-CSRF-Token'];
@@ -2039,10 +2051,17 @@
                 if (globalConfig.directorDepth !== undefined) C.directorDepth = globalConfig.directorDepth;
                 if (globalConfig.directorRole !== undefined) C.directorRole = globalConfig.directorRole;
                 if (globalConfig.directorTemplate !== undefined) C.directorTemplate = globalConfig.directorTemplate;
-                // ⚡ API 快切全局配置
-                if (Array.isArray(globalConfig.apiQuickProfiles)) C.apiQuickProfiles = globalConfig.apiQuickProfiles;
-                if (typeof globalConfig.apiQuickActiveId === 'string') C.apiQuickActiveId = globalConfig.apiQuickActiveId;
-                // 🔁 自动重试全局配置
+                // ⚡ API 快切全局配置（严格全局跨角色/跨会话一致，绝不降级覆盖内存中更新的列表）
+                if (Array.isArray(globalConfig.apiQuickProfiles)) {
+                    const memApiTs = Number(C.apiQuickUpdatedAt) || 0;
+                    const lsApiTs = Number(globalConfig.apiQuickUpdatedAt) || 0;
+                    if (lsApiTs >= memApiTs || !Array.isArray(C.apiQuickProfiles) || C.apiQuickProfiles.length === 0) {
+                        C.apiQuickProfiles = globalConfig.apiQuickProfiles;
+                        if (typeof globalConfig.apiQuickActiveId === 'string') C.apiQuickActiveId = globalConfig.apiQuickActiveId;
+                        if (Number.isFinite(lsApiTs)) C.apiQuickUpdatedAt = lsApiTs;
+                    }
+                }
+                // 🔁 自动重试全局配置（严格全局跨角色/跨会话一致）
                 if (typeof globalConfig.autoRetryEnabled === 'boolean') C.autoRetryEnabled = globalConfig.autoRetryEnabled;
                 if (typeof globalConfig.autoRetryOnError === 'boolean') C.autoRetryOnError = globalConfig.autoRetryOnError;
                 if (typeof globalConfig.autoRetryOnShort === 'boolean') C.autoRetryOnShort = globalConfig.autoRetryOnShort;
@@ -2086,11 +2105,20 @@
                     localStorage.setItem(AK, JSON.stringify(API_CONFIG));
                 }
 
-                // 恢复配置
+                // 恢复配置（保护严格全局配置：API 快切与自动重试绝不被旧会话存档覆盖）
                 if (finalData.config) {
-                    // ✅ 直接应用会话存档的所有配置（包括 enabled 和 autoBackfill）
-                    Object.assign(C, finalData.config);
-                    console.log('✅ [每聊配置] 已恢复所有设置（包括功能开关）');
+                    const chatCfg = { ...finalData.config };
+                    delete chatCfg.apiQuickProfiles;
+                    delete chatCfg.apiQuickActiveId;
+                    delete chatCfg.apiQuickUpdatedAt;
+                    delete chatCfg.autoRetryEnabled;
+                    delete chatCfg.autoRetryOnError;
+                    delete chatCfg.autoRetryOnShort;
+                    delete chatCfg.autoRetryMinChars;
+                    delete chatCfg.autoRetryMaxCount;
+                    delete chatCfg.autoRetryDelaySec;
+                    Object.assign(C, chatCfg);
+                    console.log('✅ [每聊配置] 已恢复会话设置（已保护全局 API 快切与自动重试配置）');
 
                     // 恢复特殊配置
                     if (finalData.config.summarySource !== undefined) API_CONFIG.summarySource = finalData.config.summarySource;
@@ -11401,6 +11429,10 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             if (ts) localTimestamp = parseInt(ts);
         } catch (e) { }
 
+        const stCtxForLoad = (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function')
+            ? SillyTavern.getContext()
+            : null;
+
         // 3. 强制从服务器获取 (加时间戳破除缓存)
         try {
             const csrf = await getCsrfToken();
@@ -11420,7 +11452,12 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             console.warn('⚠️ [配置同步] 网络请求失败，将使用本地缓存:', e);
         }
 
-        if (requestedSession !== m.gid()) return;
+        // 兜底：若直接接口拉取失败，尝试从酒馆当前内存 extensionSettings 读取
+        if (!serverData && stCtxForLoad?.extensionSettings?.st_memory_table) {
+            serverData = stCtxForLoad.extensionSettings.st_memory_table;
+        }
+
+        const sessionChangedDuringLoad = requestedSession !== m.gid();
 
         // ================= 🛡️ 核心防御：空数据拦截 🛡️ =================
         // 如果服务器返回 null，或者 config 对象不存在，说明数据损坏或未初始化。
@@ -11452,9 +11489,48 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             }
         }
 
+        let apiQuickMerged = false;
+        if (!useServerData && serverData && serverData.config && Array.isArray(serverData.config.apiQuickProfiles)) {
+            const cloudProfiles = serverData.config.apiQuickProfiles;
+            const localProfiles = Array.isArray(C.apiQuickProfiles) ? C.apiQuickProfiles : [];
+            const cloudApiTs = Number(serverData.config.apiQuickUpdatedAt) || 0;
+            const localApiTs = Number(C.apiQuickUpdatedAt) || 0;
+            // 跨端时钟偏差或本端未建 API 列表时，优先合并云端已保存的 API 快切列表
+            if ((cloudProfiles.length > 0 && localProfiles.length === 0) || (cloudApiTs > localApiTs)) {
+                C.apiQuickProfiles = JSON.parse(JSON.stringify(cloudProfiles));
+                if (typeof serverData.config.apiQuickActiveId === 'string') {
+                    C.apiQuickActiveId = serverData.config.apiQuickActiveId;
+                }
+                C.apiQuickUpdatedAt = Math.max(cloudApiTs, serverTimestamp);
+                try { localStorage.setItem('gg_config', JSON.stringify(C)); } catch (e) { }
+                apiQuickMerged = true;
+                console.log(`📥 [配置同步] 已合并云端 API 快切配置 (${cloudProfiles.length} 条)`);
+            }
+        }
+
         if (useServerData) {
-            // 应用配置
-            if (serverData.config) Object.assign(C, serverData.config);
+            // 应用全局配置（即便拉取期间用户切换了聊天，仍同步全局配置，避免漏同步 API 快切/自动重试）
+            if (serverData.config) {
+                if (sessionChangedDuringLoad) {
+                    // 仅合并严格全局键，避免覆盖新聊天刚恢复的会话级开关
+                    if (Array.isArray(serverData.config.apiQuickProfiles)) C.apiQuickProfiles = JSON.parse(JSON.stringify(serverData.config.apiQuickProfiles));
+                    if (typeof serverData.config.apiQuickActiveId === 'string') C.apiQuickActiveId = serverData.config.apiQuickActiveId;
+                    if (Number.isFinite(Number(serverData.config.apiQuickUpdatedAt))) C.apiQuickUpdatedAt = Number(serverData.config.apiQuickUpdatedAt);
+                    if (typeof serverData.config.autoRetryEnabled === 'boolean') C.autoRetryEnabled = serverData.config.autoRetryEnabled;
+                    if (typeof serverData.config.autoRetryOnError === 'boolean') C.autoRetryOnError = serverData.config.autoRetryOnError;
+                    if (typeof serverData.config.autoRetryOnShort === 'boolean') C.autoRetryOnShort = serverData.config.autoRetryOnShort;
+                    if (serverData.config.autoRetryMinChars !== undefined) C.autoRetryMinChars = serverData.config.autoRetryMinChars;
+                    if (serverData.config.autoRetryMaxCount !== undefined) C.autoRetryMaxCount = serverData.config.autoRetryMaxCount;
+                    if (serverData.config.autoRetryDelaySec !== undefined) C.autoRetryDelaySec = serverData.config.autoRetryDelaySec;
+                } else {
+                    Object.assign(C, serverData.config);
+                }
+            }
+
+            // 同步写回酒馆内存 extensionSettings，防止酒馆后续 saveSettings() 用旧内存覆盖云端
+            if (stCtxForLoad && stCtxForLoad.extensionSettings && typeof stCtxForLoad.extensionSettings === 'object') {
+                stCtxForLoad.extensionSettings.st_memory_table = JSON.parse(JSON.stringify(serverData));
+            }
 
             // 保护 API 进度指针
             if (serverData.api) {
@@ -11525,6 +11601,12 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             console.log('✅ [配置同步] 同步完成');
         }
 
+        if (useServerData || apiQuickMerged) {
+            window.Gaigai.ApiSwitcher?.refreshPanel?.();
+            window.Gaigai.AutoRetry?.refreshPanel?.();
+            window.Gaigai.Director?.refreshUI?.();
+        }
+
         // 🔥 [核心修复] 向量库已迁移至世界书存储,不再从 settings.json 加载旧数据
         // 我们只需要确保 VM 解锁即可
         if (window.Gaigai.VM && typeof window.Gaigai.VM.loadLibrary === 'function') {
@@ -11551,10 +11633,14 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
         return rawData;
     }
 
-    // ✅✅✅ [稳妥版] 全量配置保存函数 (兼容所有版本)
+    // ✅✅✅ [稳妥版] 全量配置保存函数 (兼容所有版本，防 ST 1.19.0 内存覆盖 & 并发排队)
+    let pendingCloudResave = false;
     async function saveAllSettingsToCloud() {
-        // 1. 防止重复点击
-        if (window.isSavingToCloud) return;
+        // 1. 正在上传时排队一次重传，避免连续保存（如新增后立即重命名/加备注）丢失最后一次变更
+        if (window.isSavingToCloud) {
+            pendingCloudResave = true;
+            return;
+        }
 
         // 2. 基础校验
         if (!C || Object.keys(C).length < 5) {
@@ -11604,19 +11690,31 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             }
 
             const allSettings = {
-                config: C,
+                config: JSON.parse(JSON.stringify(C)),
                 api: cleanedApiConfig,
-                ui: UI,
-                profiles: window.Gaigai.PromptManager.getProfilesData(),
+                ui: JSON.parse(JSON.stringify(UI)),
+                profiles: (window.Gaigai.PromptManager && typeof window.Gaigai.PromptManager.getProfilesData === 'function')
+                    ? window.Gaigai.PromptManager.getProfilesData()
+                    : {},
                 tablePresets: tablePresets, // ✅ 新增：表格结构预设
                 vectorLibrary: currentLibrary,
                 lastModified: Date.now()
             };
 
-            // 4. 乐观更新本地状态 (让浏览器立即生效)
+            // 4. 乐观更新本地状态 + 同步写入酒馆真实内存 ctx.extensionSettings！
+            // 🔥 关键修复：ST 1.19.0 的 saveSettings() 读取的是 ES 模块内 extension_settings（ctx.extensionSettings），
+            // 若不同步更新，酒馆下一次自动保存就会把旧内存写回 settings.json 覆盖掉刚保存的跨端数据！
             localStorage.setItem('gg_timestamp', allSettings.lastModified.toString());
             if (!window.extension_settings) window.extension_settings = {};
             window.extension_settings.st_memory_table = allSettings;
+            try {
+                if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
+                    const stCtx = SillyTavern.getContext();
+                    if (stCtx && stCtx.extensionSettings && typeof stCtx.extensionSettings === 'object') {
+                        stCtx.extensionSettings.st_memory_table = JSON.parse(JSON.stringify(allSettings));
+                    }
+                }
+            } catch (e) { }
             if (!window.serverData) window.serverData = {};
             window.serverData.lastModified = allSettings.lastModified;
 
@@ -11673,8 +11771,12 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
             console.error('❌ [保存失败]', error);
             if (typeof toastr !== 'undefined') toastr.error(`保存失败: ${error.message}`, '错误');
         } finally {
-            // 解锁
+            // 解锁；若期间有新的变更排队，立即补发一次确保最终状态落盘
             window.isSavingToCloud = false;
+            if (pendingCloudResave) {
+                pendingCloudResave = false;
+                saveAllSettingsToCloud().catch(() => { });
+            }
         }
     }
 

@@ -259,3 +259,82 @@ test('supports renaming API profile, adding/editing/clearing notes, and preservi
     assert.equal(overwritten.profile.model, 'claude-opus-5');
     assert.ok(app.ApiSwitcher.formatProfileSummaryLines(overwritten.profile).some(l => l.includes('已更新备注')));
 });
+
+test('cloud sync updates ST ctx.extensionSettings (preventing saveSettings clobber), queues concurrent saves, and syncs to desktop even under clock skew', async () => {
+    let serverSettingsFile = { extension_settings: {} };
+    const ctxMobile = createStApiContext();
+    ctxMobile.extensionSettings = {};
+    ctxMobile.getRequestHeaders = () => ({ 'X-CSRF-Token': 'test-csrf' });
+
+    const mobileRt = createRuntime(ctxMobile);
+    mobileRt.sandbox.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.startsWith('/api/settings/get')) {
+            return {
+                ok: true,
+                text: async () => JSON.stringify({ settings: JSON.stringify(serverSettingsFile) }),
+                json: async () => ({ settings: JSON.stringify(serverSettingsFile) })
+            };
+        }
+        if (u.startsWith('/api/settings/save')) {
+            serverSettingsFile = JSON.parse(init.body);
+            return { ok: true, json: async () => ({ result: 'ok' }) };
+        }
+        throw new Error(`unexpected fetch: ${u}`);
+    };
+    mobileRt.app.ApiSwitcher.init();
+
+    // 1. Mobile saves profile A, then immediately renames it (testing concurrent save queue!)
+    const snap = await mobileRt.app.ApiSwitcher.captureCurrentApiSettings();
+    const created = mobileRt.app.ApiSwitcher.createProfileFromSnapshot('手机端API', snap, '手机保存的');
+    assert.equal(created.ok, true);
+    mobileRt.app.ApiSwitcher.updateProfileMeta(created.profile.id, { name: '手机端API-重命名', note: '已同步备注' });
+
+    // Wait for queued async cloud save to finish
+    await new Promise(r => setTimeout(r, 20));
+
+    // Verify ST's in-memory ctx.extensionSettings was updated (so ST's own saveSettings() will NOT wipe it!)
+    assert.ok(ctxMobile.extensionSettings.st_memory_table, 'ctx.extensionSettings.st_memory_table must be updated');
+    assert.equal(ctxMobile.extensionSettings.st_memory_table.config.apiQuickProfiles.length, 1);
+    assert.equal(ctxMobile.extensionSettings.st_memory_table.config.apiQuickProfiles[0].name, '手机端API-重命名');
+
+    // Simulate ST's own saveSettings() running afterward on mobile using ctxMobile.extensionSettings
+    serverSettingsFile.extension_settings = structuredClone(ctxMobile.extensionSettings);
+
+    // 2. Desktop opens with a slightly AHEAD local gg_timestamp (clock skew) and empty apiQuickProfiles
+    const ctxDesktop = createStApiContext();
+    ctxDesktop.extensionSettings = {};
+    ctxDesktop.getRequestHeaders = () => ({ 'X-CSRF-Token': 'desk-csrf' });
+    const desktopStorage = {
+        gg_timestamp: String(Date.now() + 60000),
+        gg_config: JSON.stringify({ apiQuickProfiles: [], apiQuickUpdatedAt: 0 })
+    };
+    const desktopRt = createRuntime(ctxDesktop, desktopStorage);
+    desktopRt.sandbox.fetch = mobileRt.sandbox.fetch;
+    desktopRt.app.ApiSwitcher.init();
+
+    await desktopRt.app.loadConfig();
+
+    const deskProfiles = desktopRt.app.ApiSwitcher.getProfiles();
+    assert.equal(deskProfiles.length, 1, 'desktop must load mobile-saved API profiles even when local timestamp is ahead');
+    assert.equal(deskProfiles[0].name, '手机端API-重命名');
+    assert.equal(deskProfiles[0].note, '已同步备注');
+
+    // 3. Switching to another character/chat with stale per-chat config must NEVER overwrite global API profiles
+    const ctxOtherChar = createStApiContext();
+    ctxOtherChar.chatId = 'OtherChat';
+    ctxOtherChar.characters = [{ avatar: 'bob.png', name: 'Bob' }];
+    ctxOtherChar.chatMetadata = {
+        gaigai_memory: {
+            v: '2.0',
+            ts: Date.now() + 999999,
+            d: [],
+            config: { enabled: true, apiQuickProfiles: [], apiQuickActiveId: '' }
+        }
+    };
+    desktopRt.select(ctxOtherChar);
+    desktopRt.app.m.load();
+
+    assert.equal(desktopRt.app.ApiSwitcher.getProfiles().length, 1, 'global API profiles must remain identical across every character card and chat');
+    assert.equal(desktopRt.app.ApiSwitcher.getProfiles()[0].name, '手机端API-重命名');
+});

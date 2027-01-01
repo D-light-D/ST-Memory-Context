@@ -43,17 +43,25 @@
         if (typeof cfg.apiQuickActiveId !== 'string') {
             cfg.apiQuickActiveId = '';
         }
+        if (!Number.isFinite(Number(cfg.apiQuickUpdatedAt))) {
+            cfg.apiQuickUpdatedAt = 0;
+        }
     }
 
     function saveGlobalConfig(syncCloud = true) {
         const cfg = getConfig();
+        if (syncCloud) {
+            cfg.apiQuickUpdatedAt = Math.max(Date.now(), (Number(cfg.apiQuickUpdatedAt) || 0) + 1);
+        }
         try {
             localStorage.setItem('gg_config', JSON.stringify(cfg));
         } catch (e) {
             console.warn('⚠️ [ApiSwitcher] 保存本地配置失败:', e);
         }
         if (syncCloud && typeof window.Gaigai.saveAllSettingsToCloud === 'function') {
-            window.Gaigai.saveAllSettingsToCloud();
+            Promise.resolve(window.Gaigai.saveAllSettingsToCloud()).catch((err) => {
+                console.warn('⚠️ [ApiSwitcher] 云端同步 API 配置失败:', err);
+            });
         }
     }
 
@@ -747,8 +755,27 @@
         renderIntoContainer($pane);
     }
 
+    function hydrateFromHostExtensionSettings() {
+        const ctx = getCtx();
+        const cloudCfg = ctx && ctx.extensionSettings && ctx.extensionSettings.st_memory_table && ctx.extensionSettings.st_memory_table.config;
+        if (!cloudCfg || !Array.isArray(cloudCfg.apiQuickProfiles)) return;
+
+        const cfg = getConfig();
+        const cloudTs = Number(cloudCfg.apiQuickUpdatedAt) || Number(ctx.extensionSettings.st_memory_table.lastModified) || 0;
+        const localTs = Number(cfg.apiQuickUpdatedAt) || 0;
+        if ((cloudCfg.apiQuickProfiles.length > 0 && cfg.apiQuickProfiles.length === 0) || cloudTs > localTs) {
+            cfg.apiQuickProfiles = JSON.parse(JSON.stringify(cloudCfg.apiQuickProfiles));
+            if (typeof cloudCfg.apiQuickActiveId === 'string') {
+                cfg.apiQuickActiveId = cloudCfg.apiQuickActiveId;
+            }
+            cfg.apiQuickUpdatedAt = Math.max(cloudTs, localTs);
+            try { localStorage.setItem('gg_config', JSON.stringify(cfg)); } catch (e) { }
+        }
+    }
+
     function init() {
         ensureConfigDefaults(window.Gaigai.config_obj);
+        hydrateFromHostExtensionSettings();
     }
 
     // ==================== 挂载到 window.Gaigai.ApiSwitcher ====================
