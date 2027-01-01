@@ -212,3 +212,50 @@ test('applyProfile switches API in safe order, clears stale reverse proxy on dir
     assert.equal(ctx._state.preset, 'MyBelovedPreset', 'preset must still remain untouched');
     assert.equal(app.ApiSwitcher.getActiveProfileId(), profA.id);
 });
+
+test('supports renaming API profile, adding/editing/clearing notes, and preserving notes across overwrite', async () => {
+    const ctx = createStApiContext();
+    const { app } = createRuntime(ctx);
+    app.ApiSwitcher.init();
+
+    const snap = await app.ApiSwitcher.captureCurrentApiSettings();
+    const res1 = app.ApiSwitcher.createProfileFromSnapshot('主力线路', snap, '适合长文，晚高峰稳定');
+    assert.equal(res1.ok, true);
+    assert.equal(res1.profile.note, '适合长文，晚高峰稳定');
+
+    const res2 = app.ApiSwitcher.createProfileFromSnapshot('备用线路', snap);
+    assert.equal(res2.ok, true);
+    assert.equal(res2.profile.note, '');
+
+    // Reject duplicate name with another profile
+    const dup = app.ApiSwitcher.updateProfileMeta(res2.profile.id, { name: '主力线路', note: '重复名' });
+    assert.equal(dup.ok, false);
+
+    // Reject empty name
+    const emptyName = app.ApiSwitcher.updateProfileMeta(res2.profile.id, { name: '   ', note: '空名' });
+    assert.equal(emptyName.ok, false);
+
+    // Allow updating note while keeping same name
+    const sameName = app.ApiSwitcher.updateProfileMeta(res1.profile.id, { name: '主力线路', note: '已更新备注' });
+    assert.equal(sameName.ok, true);
+    assert.equal(sameName.profile.name, '主力线路');
+    assert.equal(sameName.profile.note, '已更新备注');
+
+    // Rename + clear note
+    const renamed = app.ApiSwitcher.updateProfileMeta(res2.profile.id, { name: '备用低价线路', note: '便宜日常用' });
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.profile.name, '备用低价线路');
+    assert.equal(renamed.profile.note, '便宜日常用');
+
+    const clearedNote = app.ApiSwitcher.updateProfileMeta(res2.profile.id, { name: '备用低价线路', note: '   ' });
+    assert.equal(clearedNote.ok, true);
+    assert.equal(clearedNote.profile.note, '');
+
+    // Overwriting technical API settings preserves both name and note
+    const overwritten = app.ApiSwitcher.overwriteProfileWithSnapshot(res1.profile.id, { ...snap, model: 'claude-opus-5' });
+    assert.equal(overwritten.ok, true);
+    assert.equal(overwritten.profile.name, '主力线路');
+    assert.equal(overwritten.profile.note, '已更新备注');
+    assert.equal(overwritten.profile.model, 'claude-opus-5');
+    assert.ok(app.ApiSwitcher.formatProfileSummaryLines(overwritten.profile).some(l => l.includes('已更新备注')));
+});

@@ -3853,11 +3853,34 @@ th.g-col-ops {
     white-space: nowrap;
 }
 
+.gg-api-item-note {
+    font-size: 10.5px;
+    line-height: 1.35;
+    opacity: 0.84;
+    margin-top: 1px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
 .gg-api-item-ops {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+    .gg-api-item-ops {
+        gap: 3px;
+    }
+
+    .gg-api-item-ops .gg-dir-mini-btn {
+        padding: 2px 6px;
+        font-size: 10.5px;
+    }
 }
 
 .gg-api-ft {
@@ -3967,6 +3990,18 @@ th.g-col-ops {
     opacity: 0.9;
 }
 
+.gg-api-dialog-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.gg-api-dialog-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    opacity: 0.85;
+}
+
 .gg-api-dialog-input {
     width: 100%;
     padding: 7px 9px;
@@ -3975,8 +4010,16 @@ th.g-col-ops {
     background: rgba(0, 0, 0, 0.24);
     color: inherit;
     font-size: 12.5px;
+    font-family: inherit;
     box-sizing: border-box;
     outline: none;
+}
+
+.gg-api-dialog-textarea {
+    resize: vertical;
+    min-height: 52px;
+    max-height: 110px;
+    line-height: 1.45;
 }
 
 .gg-api-dialog-input:focus {

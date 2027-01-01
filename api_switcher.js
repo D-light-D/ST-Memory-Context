@@ -176,6 +176,9 @@
         if (snapshot.mode === 'cc' && snapshot.promptPostProcessing) {
             lines.push(`后处理：${snapshot.promptPostProcessing}`);
         }
+        if (snapshot.note && String(snapshot.note).trim()) {
+            lines.push(`备注：${String(snapshot.note).trim()}`);
+        }
         return lines;
     }
 
@@ -285,9 +288,9 @@
         }
     }
 
-    // ==================== 增 / 覆 / 删 数据操作 ====================
+    // ==================== 增 / 改 / 覆 / 删 数据操作 ====================
 
-    function createProfileFromSnapshot(name, snapshot) {
+    function createProfileFromSnapshot(name, snapshot, note = '') {
         const cleanName = String(name || '').trim();
         if (!cleanName) return { ok: false, error: '配置名称不能为空' };
 
@@ -296,10 +299,12 @@
             return { ok: false, error: `已存在同名配置「${cleanName}」` };
         }
 
+        const cleanNote = String(note !== undefined && note !== null ? note : (snapshot && snapshot.note ? snapshot.note : '')).trim();
         const now = Date.now();
         const item = {
             id: generateId(),
             name: cleanName,
+            note: cleanNote,
             mode: snapshot.mode === 'tc' ? 'tc' : 'cc',
             api: String(snapshot.api || ''),
             apiUrl: String(snapshot.apiUrl || ''),
@@ -321,6 +326,33 @@
         return { ok: true, profile: item };
     }
 
+    function updateProfileMeta(id, { name, note } = {}) {
+        const profiles = getProfiles();
+        const idx = profiles.findIndex(p => p.id === id);
+        if (idx === -1) return { ok: false, error: '未找到目标配置' };
+
+        const old = profiles[idx];
+        const cleanName = name !== undefined ? String(name || '').trim() : old.name;
+        if (!cleanName) return { ok: false, error: '配置名称不能为空' };
+
+        if (profiles.some(p => p.id !== id && p.name === cleanName)) {
+            return { ok: false, error: `已存在同名配置「${cleanName}」` };
+        }
+
+        const cleanNote = note !== undefined ? String(note || '').trim() : String(old.note || '').trim();
+        const updated = {
+            ...old,
+            name: cleanName,
+            note: cleanNote,
+            updatedAt: Date.now()
+        };
+
+        profiles[idx] = updated;
+        saveGlobalConfig(true);
+        refreshPanel();
+        return { ok: true, profile: updated };
+    }
+
     function overwriteProfileWithSnapshot(id, snapshot) {
         const profiles = getProfiles();
         const idx = profiles.findIndex(p => p.id === id);
@@ -329,6 +361,7 @@
         const old = profiles[idx];
         const updated = {
             ...old,
+            note: String(old.note || ''),
             mode: snapshot.mode === 'tc' ? 'tc' : 'cc',
             api: String(snapshot.api || ''),
             apiUrl: String(snapshot.apiUrl || ''),
@@ -362,18 +395,42 @@
         return { ok: true, removed };
     }
 
-    // ==================== 确认弹窗（新增 / 覆盖 / 删除 均带确认） ====================
+    // ==================== 确认弹窗（新增 / 编辑 / 覆盖 / 删除 均带确认） ====================
 
-    function openConfirmDialog({ title, messageHtml, inputValue = null, inputPlaceholder = '', confirmText = '确认', danger = false }) {
+    function openConfirmDialog({
+        title,
+        messageHtml,
+        inputValue = null,
+        inputLabel = '',
+        inputPlaceholder = '',
+        noteValue = null,
+        noteLabel = '备注（选填）',
+        notePlaceholder = '可填写用途、线路特点、价格等备注…',
+        confirmText = '确认',
+        danger = false,
+        validate = null
+    }) {
         return new Promise((resolve) => {
             if (typeof $ === 'undefined' || typeof document === 'undefined') {
-                resolve({ confirmed: false, value: '' });
+                resolve({ confirmed: false, value: '', note: '' });
                 return;
             }
 
             $('#gg-api-dialog-ov').remove();
 
             const hasInput = inputValue !== null;
+            const hasNote = noteValue !== null;
+            const nameFieldHtml = hasInput ? `
+                <div class="gg-api-dialog-field">
+                    ${inputLabel ? `<label class="gg-api-dialog-label" for="gg-api-dialog-input">${escHtml(inputLabel)}</label>` : ''}
+                    <input type="text" id="gg-api-dialog-input" class="gg-api-dialog-input" placeholder="${escHtml(inputPlaceholder)}" value="${escHtml(inputValue)}" />
+                </div>` : '';
+            const noteFieldHtml = hasNote ? `
+                <div class="gg-api-dialog-field">
+                    ${noteLabel ? `<label class="gg-api-dialog-label" for="gg-api-dialog-note">${escHtml(noteLabel)}</label>` : ''}
+                    <textarea id="gg-api-dialog-note" class="gg-api-dialog-input gg-api-dialog-textarea" rows="2" maxlength="200" placeholder="${escHtml(notePlaceholder)}">${escHtml(noteValue)}</textarea>
+                </div>` : '';
+
             const $ov = $(`
                 <div id="gg-api-dialog-ov" class="gg-api-dialog-ov">
                     <div class="gg-api-dialog-box" role="dialog" aria-modal="true">
@@ -383,7 +440,8 @@
                         </div>
                         <div class="gg-api-dialog-bd">
                             <div class="gg-api-dialog-msg">${messageHtml}</div>
-                            ${hasInput ? `<input type="text" id="gg-api-dialog-input" class="gg-api-dialog-input" placeholder="${escHtml(inputPlaceholder)}" value="${escHtml(inputValue)}" />` : ''}
+                            ${nameFieldHtml}
+                            ${noteFieldHtml}
                             <div id="gg-api-dialog-err" class="gg-api-dialog-err" style="display:none;"></div>
                         </div>
                         <div class="gg-api-dialog-ft">
@@ -433,20 +491,29 @@
             };
 
             $ov.on('click', (e) => {
-                if (e.target === $ov[0]) close({ confirmed: false, value: '' });
+                if (e.target === $ov[0]) close({ confirmed: false, value: '', note: '' });
             });
             $ov.find('.gg-api-dialog-x, #gg-api-dialog-cancel').on('click', () => {
-                close({ confirmed: false, value: '' });
+                close({ confirmed: false, value: '', note: '' });
             });
 
             const submit = () => {
                 const val = hasInput ? String($ov.find('#gg-api-dialog-input').val() || '').trim() : '';
+                const note = hasNote ? String($ov.find('#gg-api-dialog-note').val() || '').trim() : '';
                 if (hasInput && !val) {
                     $ov.find('#gg-api-dialog-err').text('名称不能为空').show();
                     $ov.find('#gg-api-dialog-input').focus();
                     return;
                 }
-                close({ confirmed: true, value: val });
+                if (typeof validate === 'function') {
+                    const errMsg = validate(val, note);
+                    if (errMsg) {
+                        $ov.find('#gg-api-dialog-err').text(errMsg).show();
+                        if (hasInput) $ov.find('#gg-api-dialog-input').focus();
+                        return;
+                    }
+                }
+                close({ confirmed: true, value: val, note });
             };
 
             $ov.find('#gg-api-dialog-ok').on('click', submit);
@@ -460,7 +527,7 @@
             $(document).off('keydown.ggApiDialog').on('keydown.ggApiDialog', (e) => {
                 if (e.key === 'Escape') {
                     e.preventDefault();
-                    close({ confirmed: false, value: '' });
+                    close({ confirmed: false, value: '', note: '' });
                 }
             });
 
@@ -501,18 +568,58 @@
             title: '➕ 保存当前 API 设置',
             messageHtml: `<div>确认将 SillyTavern 当前 API 设置保存为新配置？（不含聊天预设）</div>${buildSnapshotPreviewHtml(snapshot)}`,
             inputValue: suggested,
+            inputLabel: '配置名称',
             inputPlaceholder: '请输入配置名称',
-            confirmText: '确认新增'
+            noteValue: '',
+            confirmText: '确认新增',
+            validate: (name) => {
+                if (getProfiles().some(p => p.name === name)) {
+                    return `已存在同名配置「${name}」`;
+                }
+                return '';
+            }
         });
         if (!res.confirmed) return { ok: false, cancelled: true };
 
-        const result = createProfileFromSnapshot(res.value, snapshot);
+        const result = createProfileFromSnapshot(res.value, snapshot, res.note);
         if (!result.ok) {
             if (typeof toastr !== 'undefined') toastr.warning(result.error, 'API 快切');
             return result;
         }
         if (typeof toastr !== 'undefined') {
             toastr.success(`已新增配置「${result.profile.name}」`, 'API 快切', { timeOut: 1800 });
+        }
+        return result;
+    }
+
+    async function promptEditProfile(id) {
+        const target = getProfiles().find(p => p.id === id);
+        if (!target) return { ok: false, error: '未找到目标配置' };
+
+        const res = await openConfirmDialog({
+            title: '✏️ 重命名与备注',
+            messageHtml: `<div>修改该 API 条目的显示名称与备注信息（留空备注即可清除）。</div>${buildSnapshotPreviewHtml({ ...target, note: '' })}`,
+            inputValue: target.name,
+            inputLabel: '配置名称',
+            inputPlaceholder: '请输入新的配置名称',
+            noteValue: String(target.note || ''),
+            confirmText: '保存修改',
+            validate: (name) => {
+                if (getProfiles().some(p => p.id !== id && p.name === name)) {
+                    return `已存在同名配置「${name}」`;
+                }
+                return '';
+            }
+        });
+        if (!res.confirmed) return { ok: false, cancelled: true };
+
+        const result = updateProfileMeta(id, { name: res.value, note: res.note });
+        if (!result.ok) {
+            if (typeof toastr !== 'undefined') toastr.warning(result.error, 'API 快切');
+            return result;
+        }
+        if (typeof toastr !== 'undefined') {
+            toastr.success(`已更新配置「${result.profile.name}」`, 'API 快切', { timeOut: 1800 });
         }
         return result;
     }
@@ -569,13 +676,19 @@
             listHtml = profiles.map(p => {
                 const isActive = p.id === activeId;
                 const subtitle = formatProfileSubtitle(p);
+                const noteText = String(p.note || '').trim();
+                const noteHtml = noteText
+                    ? `<span class="gg-api-item-note" title="${escHtml(noteText)}">📝 ${escHtml(noteText)}</span>`
+                    : '';
                 return `
                 <div class="gg-api-item ${isActive ? 'is-active' : ''}" data-id="${escHtml(p.id)}">
                     <button type="button" class="gg-api-item-main" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="点击切换到此 API 配置">
                         <span class="gg-api-item-name">${isActive ? '● ' : ''}${escHtml(p.name)}</span>
                         <span class="gg-api-item-sub">${escHtml(subtitle)}</span>
+                        ${noteHtml}
                     </button>
                     <div class="gg-api-item-ops">
+                        <button type="button" class="gg-dir-mini-btn gg-api-btn-edit" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="重命名或编辑备注">编辑</button>
                         <button type="button" class="gg-dir-mini-btn gg-api-btn-overwrite" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="用当前酒馆 API 设置覆盖此项">覆盖</button>
                         <button type="button" class="gg-dir-mini-btn is-danger gg-api-btn-delete" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="删除此配置">删除</button>
                     </div>
@@ -597,6 +710,13 @@
             e.stopPropagation();
             const id = String($(this).data('id') || '');
             if (id) applyProfile(id);
+        });
+
+        $container.find('.gg-api-btn-edit').on('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const id = String($(this).data('id') || '');
+            if (id) promptEditProfile(id);
         });
 
         $container.find('.gg-api-btn-overwrite').on('click', function (e) {
@@ -643,10 +763,12 @@
         formatProfileSummaryLines,
         formatProfileSubtitle,
         createProfileFromSnapshot,
+        updateProfileMeta,
         overwriteProfileWithSnapshot,
         deleteProfileById,
         applyProfile,
         promptCreateCurrentProfile,
+        promptEditProfile,
         promptOverwriteProfile,
         promptDeleteProfile,
         renderIntoContainer,
