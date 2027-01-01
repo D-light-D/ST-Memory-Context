@@ -1,0 +1,600 @@
+// ========================================================================
+// ⚡ API 快切管理器 - API Quick Switcher for ST-Memory-Context
+// 读取并保存 SillyTavern 当前 API 连接设置（不含预设 Preset），
+// 支持新增（带确认）、删除（带确认）、覆盖（带确认）及一键切换。
+// 适配 SillyTavern 1.19.0 (06bde939f) SlashCommandParser + oai_settings。
+// ========================================================================
+(function () {
+    'use strict';
+    /* global $, window, document, localStorage, SillyTavern, toastr */
+
+    if (typeof window.Gaigai === 'undefined') {
+        console.error('❌ [ApiSwitcher] 错误：window.Gaigai 未定义！请确保 index.js 先加载。');
+        return;
+    }
+
+    let isSwitching = false;
+
+    // ==================== 基础工具函数 ====================
+
+    function getCtx() {
+        try {
+            if (window.Gaigai.m && typeof window.Gaigai.m.ctx === 'function') {
+                return window.Gaigai.m.ctx();
+            }
+            if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
+                return SillyTavern.getContext();
+            }
+        } catch (e) { }
+        return null;
+    }
+
+    function getConfig() {
+        const cfg = window.Gaigai.config_obj || {};
+        ensureConfigDefaults(cfg);
+        return cfg;
+    }
+
+    function ensureConfigDefaults(cfg) {
+        if (!cfg || typeof cfg !== 'object') return;
+        if (!Array.isArray(cfg.apiQuickProfiles)) {
+            cfg.apiQuickProfiles = [];
+        }
+        if (typeof cfg.apiQuickActiveId !== 'string') {
+            cfg.apiQuickActiveId = '';
+        }
+    }
+
+    function saveGlobalConfig(syncCloud = true) {
+        const cfg = getConfig();
+        try {
+            localStorage.setItem('gg_config', JSON.stringify(cfg));
+        } catch (e) {
+            console.warn('⚠️ [ApiSwitcher] 保存本地配置失败:', e);
+        }
+        if (syncCloud && typeof window.Gaigai.saveAllSettingsToCloud === 'function') {
+            window.Gaigai.saveAllSettingsToCloud();
+        }
+    }
+
+    function escHtml(str) {
+        if (typeof window.Gaigai.esc === 'function') return window.Gaigai.esc(str);
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function generateId() {
+        return `api_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    }
+
+    function getProfiles() {
+        const cfg = getConfig();
+        return cfg.apiQuickProfiles;
+    }
+
+    function getActiveProfileId() {
+        return getConfig().apiQuickActiveId || '';
+    }
+
+    // ==================== SillyTavern API 读写封装 ====================
+
+    async function runSlashCmd(name, value = '', extraArgs = {}) {
+        const ctx = getCtx();
+        const commands = ctx && ctx.SlashCommandParser && ctx.SlashCommandParser.commands;
+        const cmd = commands && commands[name];
+        if (!cmd || typeof cmd.callback !== 'function') {
+            return null;
+        }
+        const namedArgs = Object.assign({ quiet: 'true' }, extraArgs);
+        try {
+            const res = await cmd.callback(namedArgs, value);
+            return res !== undefined && res !== null ? String(res) : '';
+        } catch (e) {
+            console.warn(`⚠️ [ApiSwitcher] 执行命令 /${name} 失败:`, e);
+            return null;
+        }
+    }
+
+    /**
+     * 读取 SillyTavern 当前正在使用的 API 设置（严格不含 Preset 预设）
+     */
+    async function captureCurrentApiSettings() {
+        const ctx = getCtx();
+        const mainApi = ctx && ctx.mainApi ? String(ctx.mainApi) : 'openai';
+        const mode = mainApi === 'openai' ? 'cc' : 'tc';
+        const oai = (ctx && ctx.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object')
+            ? ctx.chatCompletionSettings
+            : null;
+
+        const api = (await runSlashCmd('api', '')) || '';
+        const apiUrl = (await runSlashCmd('api-url', '', { connect: 'false' })) || '';
+        const model = (await runSlashCmd('model', '')) || '';
+        const secretId = (await runSlashCmd('secret-id', '')) || '';
+
+        let proxy = '';
+        let reverseProxy = '';
+        let proxyPassword = '';
+        let promptPostProcessing = '';
+
+        if (mode === 'cc') {
+            proxy = (await runSlashCmd('proxy', '')) || '';
+            if (oai) {
+                reverseProxy = typeof oai.reverse_proxy === 'string' ? oai.reverse_proxy : '';
+                proxyPassword = typeof oai.proxy_password === 'string' ? oai.proxy_password : '';
+            }
+            const ppp = await runSlashCmd('prompt-post-processing', '');
+            if (ppp !== null) {
+                promptPostProcessing = ppp || 'none';
+            } else if (oai && typeof oai.custom_prompt_post_processing === 'string') {
+                promptPostProcessing = oai.custom_prompt_post_processing || 'none';
+            }
+        }
+
+        return {
+            mode,
+            api: api.trim(),
+            apiUrl: apiUrl.trim(),
+            model: model.trim(),
+            proxy: proxy.trim(),
+            reverseProxy: reverseProxy.trim(),
+            proxyPassword,
+            secretId: secretId.trim(),
+            promptPostProcessing: promptPostProcessing.trim()
+        };
+    }
+
+    function buildSuggestedName(snapshot) {
+        const apiPart = snapshot.api || (snapshot.mode === 'cc' ? 'ChatAPI' : 'TextAPI');
+        const modelPart = snapshot.model || '';
+        const raw = modelPart ? `${apiPart} · ${modelPart}` : apiPart;
+        const base = raw.length > 36 ? raw.slice(0, 36) : raw;
+        const existing = new Set(getProfiles().map(p => p.name));
+        if (!existing.has(base)) return base;
+        let idx = 2;
+        while (existing.has(`${base} (${idx})`)) idx++;
+        return `${base} (${idx})`;
+    }
+
+    function formatProfileSummaryLines(snapshot) {
+        const lines = [];
+        if (snapshot.api) lines.push(`API 源：${snapshot.api}`);
+        if (snapshot.model) lines.push(`模型：${snapshot.model}`);
+        if (snapshot.apiUrl) lines.push(`接口地址：${snapshot.apiUrl}`);
+        if (snapshot.proxy) {
+            lines.push(`反代预设：${snapshot.proxy}`);
+        } else if (snapshot.reverseProxy) {
+            lines.push(`反代地址：${snapshot.reverseProxy}`);
+        }
+        if (snapshot.secretId) lines.push(`密钥槽位：${snapshot.secretId}`);
+        if (snapshot.mode === 'cc' && snapshot.promptPostProcessing) {
+            lines.push(`后处理：${snapshot.promptPostProcessing}`);
+        }
+        return lines;
+    }
+
+    function formatProfileSubtitle(profile) {
+        const parts = [];
+        if (profile.api) parts.push(profile.api);
+        if (profile.model) parts.push(profile.model);
+        if (profile.proxy) parts.push(`代理:${profile.proxy}`);
+        else if (profile.reverseProxy) parts.push(profile.reverseProxy);
+        else if (profile.apiUrl) parts.push(profile.apiUrl);
+        return parts.join(' · ') || '空配置';
+    }
+
+    /**
+     * 将选中的配置应用到 SillyTavern（不碰任何聊天/采样预设 Preset）
+     */
+    async function applyProfile(id) {
+        if (isSwitching) return { ok: false, reason: 'busy' };
+        const profile = getProfiles().find(p => p.id === id);
+        if (!profile) return { ok: false, reason: 'not_found' };
+
+        const ctx = getCtx();
+        const oai = (ctx && ctx.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object')
+            ? ctx.chatCompletionSettings
+            : null;
+
+        isSwitching = true;
+        refreshPanel();
+
+        try {
+            // 1. 切换 API 源
+            if (profile.api) {
+                await runSlashCmd('api', profile.api);
+            }
+
+            // 2. 切换自定义/服务器接口地址
+            if (profile.apiUrl) {
+                await runSlashCmd('api-url', profile.apiUrl, { connect: 'false' });
+            } else if (profile.mode === 'cc' && oai && profile.api === 'custom') {
+                oai.custom_url = '';
+                if (typeof $ !== 'undefined') $('#custom_api_url_text').val('');
+            }
+
+            // 3. 切换反代预设或原始反代字段（切回直连时清理残留反代）
+            if (profile.mode === 'cc') {
+                if (profile.proxy) {
+                    await runSlashCmd('proxy', profile.proxy);
+                } else if (oai) {
+                    oai.reverse_proxy = profile.reverseProxy || '';
+                    oai.proxy_password = profile.proxyPassword || '';
+                    if (typeof $ !== 'undefined') {
+                        $('#openai_proxy_preset').val('');
+                        $('#openai_reverse_proxy').val(oai.reverse_proxy);
+                        $('#openai_proxy_access_key').val(oai.proxy_password);
+                    }
+                }
+            }
+
+            // 4. 切换服务端保存的 API 密钥槽位（安全无明文）
+            if (profile.secretId) {
+                await runSlashCmd('secret-id', profile.secretId);
+            }
+
+            // 5. 切换模型 ID
+            if (profile.model) {
+                await runSlashCmd('model', profile.model);
+            }
+
+            // 6. 恢复提示词后处理模式（仅 Chat Completion）
+            if (profile.mode === 'cc' && profile.promptPostProcessing) {
+                await runSlashCmd('prompt-post-processing', profile.promptPostProcessing);
+            }
+
+            if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
+                ctx.saveSettingsDebounced();
+            }
+
+            const cfg = getConfig();
+            cfg.apiQuickActiveId = profile.id;
+            saveGlobalConfig(false);
+
+            if (typeof toastr !== 'undefined') {
+                toastr.success(`已切换到「${profile.name}」`, 'API 快切', { timeOut: 1800 });
+            }
+            return { ok: true, profile };
+        } catch (err) {
+            console.error('❌ [ApiSwitcher] 切换 API 失败:', err);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(`切换失败: ${err.message || err}`, 'API 快切');
+            }
+            return { ok: false, reason: 'error', error: err };
+        } finally {
+            isSwitching = false;
+            refreshPanel();
+        }
+    }
+
+    // ==================== 增 / 覆 / 删 数据操作 ====================
+
+    function createProfileFromSnapshot(name, snapshot) {
+        const cleanName = String(name || '').trim();
+        if (!cleanName) return { ok: false, error: '配置名称不能为空' };
+
+        const profiles = getProfiles();
+        if (profiles.some(p => p.name === cleanName)) {
+            return { ok: false, error: `已存在同名配置「${cleanName}」` };
+        }
+
+        const now = Date.now();
+        const item = {
+            id: generateId(),
+            name: cleanName,
+            mode: snapshot.mode === 'tc' ? 'tc' : 'cc',
+            api: String(snapshot.api || ''),
+            apiUrl: String(snapshot.apiUrl || ''),
+            model: String(snapshot.model || ''),
+            proxy: String(snapshot.proxy || ''),
+            reverseProxy: String(snapshot.reverseProxy || ''),
+            proxyPassword: String(snapshot.proxyPassword || ''),
+            secretId: String(snapshot.secretId || ''),
+            promptPostProcessing: String(snapshot.promptPostProcessing || ''),
+            createdAt: now,
+            updatedAt: now
+        };
+
+        profiles.push(item);
+        const cfg = getConfig();
+        cfg.apiQuickActiveId = item.id;
+        saveGlobalConfig(true);
+        refreshPanel();
+        return { ok: true, profile: item };
+    }
+
+    function overwriteProfileWithSnapshot(id, snapshot) {
+        const profiles = getProfiles();
+        const idx = profiles.findIndex(p => p.id === id);
+        if (idx === -1) return { ok: false, error: '未找到目标配置' };
+
+        const old = profiles[idx];
+        const updated = {
+            ...old,
+            mode: snapshot.mode === 'tc' ? 'tc' : 'cc',
+            api: String(snapshot.api || ''),
+            apiUrl: String(snapshot.apiUrl || ''),
+            model: String(snapshot.model || ''),
+            proxy: String(snapshot.proxy || ''),
+            reverseProxy: String(snapshot.reverseProxy || ''),
+            proxyPassword: String(snapshot.proxyPassword || ''),
+            secretId: String(snapshot.secretId || ''),
+            promptPostProcessing: String(snapshot.promptPostProcessing || ''),
+            updatedAt: Date.now()
+        };
+
+        profiles[idx] = updated;
+        saveGlobalConfig(true);
+        refreshPanel();
+        return { ok: true, profile: updated };
+    }
+
+    function deleteProfileById(id) {
+        const profiles = getProfiles();
+        const idx = profiles.findIndex(p => p.id === id);
+        if (idx === -1) return { ok: false, error: '未找到目标配置' };
+
+        const [removed] = profiles.splice(idx, 1);
+        const cfg = getConfig();
+        if (cfg.apiQuickActiveId === id) {
+            cfg.apiQuickActiveId = '';
+        }
+        saveGlobalConfig(true);
+        refreshPanel();
+        return { ok: true, removed };
+    }
+
+    // ==================== 确认弹窗（新增 / 覆盖 / 删除 均带确认） ====================
+
+    function openConfirmDialog({ title, messageHtml, inputValue = null, inputPlaceholder = '', confirmText = '确认', danger = false }) {
+        return new Promise((resolve) => {
+            if (typeof $ === 'undefined' || typeof document === 'undefined') {
+                resolve({ confirmed: false, value: '' });
+                return;
+            }
+
+            $('#gg-api-dialog-ov').remove();
+
+            const hasInput = inputValue !== null;
+            const $ov = $(`
+                <div id="gg-api-dialog-ov" class="gg-api-dialog-ov">
+                    <div class="gg-api-dialog-box" role="dialog" aria-modal="true">
+                        <div class="gg-api-dialog-hd">
+                            <span class="gg-api-dialog-title">${escHtml(title)}</span>
+                            <button type="button" class="gg-api-dialog-x" aria-label="关闭">×</button>
+                        </div>
+                        <div class="gg-api-dialog-bd">
+                            <div class="gg-api-dialog-msg">${messageHtml}</div>
+                            ${hasInput ? `<input type="text" id="gg-api-dialog-input" class="gg-api-dialog-input" placeholder="${escHtml(inputPlaceholder)}" value="${escHtml(inputValue)}" />` : ''}
+                            <div id="gg-api-dialog-err" class="gg-api-dialog-err" style="display:none;"></div>
+                        </div>
+                        <div class="gg-api-dialog-ft">
+                            <button type="button" class="gg-api-dialog-btn" id="gg-api-dialog-cancel">取消</button>
+                            <button type="button" class="gg-api-dialog-btn ${danger ? 'is-danger' : 'is-primary'}" id="gg-api-dialog-ok">${escHtml(confirmText)}</button>
+                        </div>
+                    </div>
+                </div>
+            `);
+
+            let settled = false;
+            const close = (result) => {
+                if (settled) return;
+                settled = true;
+                $(document).off('keydown.ggApiDialog');
+                $ov.remove();
+                resolve(result);
+            };
+
+            $ov.on('click', (e) => {
+                if (e.target === $ov[0]) close({ confirmed: false, value: '' });
+            });
+            $ov.find('.gg-api-dialog-x, #gg-api-dialog-cancel').on('click', () => {
+                close({ confirmed: false, value: '' });
+            });
+
+            const submit = () => {
+                const val = hasInput ? String($ov.find('#gg-api-dialog-input').val() || '').trim() : '';
+                if (hasInput && !val) {
+                    $ov.find('#gg-api-dialog-err').text('名称不能为空').show();
+                    $ov.find('#gg-api-dialog-input').focus();
+                    return;
+                }
+                close({ confirmed: true, value: val });
+            };
+
+            $ov.find('#gg-api-dialog-ok').on('click', submit);
+            $ov.find('#gg-api-dialog-input').on('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    submit();
+                }
+            });
+
+            $(document).off('keydown.ggApiDialog').on('keydown.ggApiDialog', (e) => {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    close({ confirmed: false, value: '' });
+                }
+            });
+
+            $('body').append($ov);
+            if (hasInput) {
+                const $inp = $ov.find('#gg-api-dialog-input');
+                $inp.focus();
+                if ($inp[0] && typeof $inp[0].select === 'function') $inp[0].select();
+            }
+        });
+    }
+
+    function buildSnapshotPreviewHtml(snapshot) {
+        const lines = formatProfileSummaryLines(snapshot);
+        if (lines.length === 0) {
+            return `<div class="gg-api-dialog-preview">未检测到已填写的 API 字段</div>`;
+        }
+        return `<div class="gg-api-dialog-preview">${lines.map(l => `<div>${escHtml(l)}</div>`).join('')}</div>`;
+    }
+
+    async function promptCreateCurrentProfile() {
+        const snapshot = await captureCurrentApiSettings();
+        const suggested = buildSuggestedName(snapshot);
+        const res = await openConfirmDialog({
+            title: '➕ 保存当前 API 设置',
+            messageHtml: `<div>确认将 SillyTavern 当前 API 设置保存为新配置？（不含聊天预设）</div>${buildSnapshotPreviewHtml(snapshot)}`,
+            inputValue: suggested,
+            inputPlaceholder: '请输入配置名称',
+            confirmText: '确认新增'
+        });
+        if (!res.confirmed) return { ok: false, cancelled: true };
+
+        const result = createProfileFromSnapshot(res.value, snapshot);
+        if (!result.ok) {
+            if (typeof toastr !== 'undefined') toastr.warning(result.error, 'API 快切');
+            return result;
+        }
+        if (typeof toastr !== 'undefined') {
+            toastr.success(`已新增配置「${result.profile.name}」`, 'API 快切', { timeOut: 1800 });
+        }
+        return result;
+    }
+
+    async function promptOverwriteProfile(id) {
+        const target = getProfiles().find(p => p.id === id);
+        if (!target) return { ok: false, error: '未找到目标配置' };
+
+        const snapshot = await captureCurrentApiSettings();
+        const res = await openConfirmDialog({
+            title: '🔄 覆盖 API 配置',
+            messageHtml: `<div>确定用 SillyTavern 当前 API 设置覆盖 <strong>${escHtml(target.name)}</strong> 吗？</div>${buildSnapshotPreviewHtml(snapshot)}`,
+            confirmText: '确认覆盖'
+        });
+        if (!res.confirmed) return { ok: false, cancelled: true };
+
+        const result = overwriteProfileWithSnapshot(id, snapshot);
+        if (result.ok && typeof toastr !== 'undefined') {
+            toastr.success(`已覆盖配置「${target.name}」`, 'API 快切', { timeOut: 1800 });
+        }
+        return result;
+    }
+
+    async function promptDeleteProfile(id) {
+        const target = getProfiles().find(p => p.id === id);
+        if (!target) return { ok: false, error: '未找到目标配置' };
+
+        const res = await openConfirmDialog({
+            title: '🗑️ 删除 API 配置',
+            messageHtml: `<div>确定删除配置 <strong>${escHtml(target.name)}</strong> 吗？此操作不可撤销。</div>${buildSnapshotPreviewHtml(target)}`,
+            confirmText: '确认删除',
+            danger: true
+        });
+        if (!res.confirmed) return { ok: false, cancelled: true };
+
+        const result = deleteProfileById(id);
+        if (result.ok && typeof toastr !== 'undefined') {
+            toastr.info(`已删除配置「${target.name}」`, 'API 快切', { timeOut: 1800 });
+        }
+        return result;
+    }
+
+    // ==================== 折叠条内「API 快切」页签渲染 ====================
+
+    function renderIntoContainer($container) {
+        if (typeof $ === 'undefined' || !$container || !$container.length) return;
+        const profiles = getProfiles();
+        const activeId = getActiveProfileId();
+
+        let listHtml = '';
+        if (profiles.length === 0) {
+            listHtml = `<div class="gg-api-empty">暂无已保存的 API 配置，点击下方「保存当前」即可新增</div>`;
+        } else {
+            listHtml = profiles.map(p => {
+                const isActive = p.id === activeId;
+                const subtitle = formatProfileSubtitle(p);
+                return `
+                <div class="gg-api-item ${isActive ? 'is-active' : ''}" data-id="${escHtml(p.id)}">
+                    <button type="button" class="gg-api-item-main" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="点击切换到此 API 配置">
+                        <span class="gg-api-item-name">${isActive ? '● ' : ''}${escHtml(p.name)}</span>
+                        <span class="gg-api-item-sub">${escHtml(subtitle)}</span>
+                    </button>
+                    <div class="gg-api-item-ops">
+                        <button type="button" class="gg-dir-mini-btn gg-api-btn-overwrite" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="用当前酒馆 API 设置覆盖此项">覆盖</button>
+                        <button type="button" class="gg-dir-mini-btn is-danger gg-api-btn-delete" data-id="${escHtml(p.id)}" ${isSwitching ? 'disabled' : ''} title="删除此配置">删除</button>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        $container.html(`
+            <div class="gg-api-list">${listHtml}</div>
+            <div class="gg-api-ft">
+                <button type="button" id="gg-api-btn-add" class="gg-dir-mini-btn gg-api-add-btn" ${isSwitching ? 'disabled' : ''} title="读取酒馆当前 API 设置并保存为新配置">
+                    <i class="fa-solid fa-plus"></i> 保存当前 API
+                </button>
+            </div>
+        `);
+
+        $container.find('.gg-api-item-main').on('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const id = String($(this).data('id') || '');
+            if (id) applyProfile(id);
+        });
+
+        $container.find('.gg-api-btn-overwrite').on('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const id = String($(this).data('id') || '');
+            if (id) promptOverwriteProfile(id);
+        });
+
+        $container.find('.gg-api-btn-delete').on('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const id = String($(this).data('id') || '');
+            if (id) promptDeleteProfile(id);
+        });
+
+        $container.find('#gg-api-btn-add').on('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            promptCreateCurrentProfile();
+        });
+    }
+
+    function refreshPanel() {
+        if (typeof $ === 'undefined') return;
+        const $pane = $('#gg-dir-pane-api');
+        if (!$pane.length) return;
+        renderIntoContainer($pane);
+    }
+
+    function init() {
+        ensureConfigDefaults(window.Gaigai.config_obj);
+    }
+
+    // ==================== 挂载到 window.Gaigai.ApiSwitcher ====================
+
+    window.Gaigai.ApiSwitcher = {
+        init,
+        ensureConfigDefaults,
+        getProfiles,
+        getActiveProfileId,
+        captureCurrentApiSettings,
+        buildSuggestedName,
+        formatProfileSummaryLines,
+        formatProfileSubtitle,
+        createProfileFromSnapshot,
+        overwriteProfileWithSnapshot,
+        deleteProfileById,
+        applyProfile,
+        promptCreateCurrentProfile,
+        promptOverwriteProfile,
+        promptDeleteProfile,
+        renderIntoContainer,
+        refreshPanel
+    };
+
+    console.log('⚡ [ApiSwitcher] API 快切模块加载完成');
+})();

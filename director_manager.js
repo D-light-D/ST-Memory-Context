@@ -981,15 +981,19 @@
         refreshQuickBar();
         if (!next && activeBarTab === 'preview') {
             refreshPreviewPanel(false);
+        } else if (!next && activeBarTab === 'api') {
+            window.Gaigai.ApiSwitcher?.refreshPanel?.();
         }
     }
 
     function setActiveBarTab(tabName) {
-        const nextTab = tabName === 'preview' ? 'preview' : 'director';
+        const nextTab = (tabName === 'preview' || tabName === 'api') ? tabName : 'director';
         activeBarTab = nextTab;
         refreshQuickBar();
         if (nextTab === 'preview') {
             refreshPreviewPanel(false);
+        } else if (nextTab === 'api') {
+            window.Gaigai.ApiSwitcher?.refreshPanel?.();
         }
     }
 
@@ -1181,7 +1185,7 @@
                 const $bar = $('#gg-director-bar');
                 if (!$bar.length || !$bar.is(':visible')) return;
                 const target = e.target;
-                if (target && $(target).closest('#gg-director-bar').length > 0) return;
+                if (target && $(target).closest('#gg-director-bar, #gg-api-dialog-ov, .g-ov').length > 0) return;
                 setBarCollapsed(true);
             });
             outsideClickBound = true;
@@ -1223,6 +1227,9 @@
                         <button type="button" class="gg-dir-bar-tab" data-tab="preview">
                             <i class="fa-solid fa-chart-simple"></i> Token &amp; 世界书
                         </button>
+                        <button type="button" class="gg-dir-bar-tab" data-tab="api">
+                            <i class="fa-solid fa-bolt"></i> API快切
+                        </button>
                         <div class="gg-dir-ctrl-spacer"></div>
                         <button type="button" id="gg-dir-preview-refresh" class="gg-dir-mini-btn" style="display:none;" title="重新读取世界书并刷新预测">
                             <i class="fa-solid fa-rotate"></i> 刷新
@@ -1253,6 +1260,7 @@
                         </div>
                     </div>
                     <div id="gg-dir-pane-preview" class="gg-dir-pane gg-stat-pane" style="display:none;"></div>
+                    <div id="gg-dir-pane-api" class="gg-dir-pane gg-api-pane" style="display:none;"></div>
                 </div>
             </div>`;
 
@@ -1377,13 +1385,16 @@
             $hdToken.hide();
         }
 
-        // 双页签切换状态
+        // 三页签切换状态
+        const isDirectorTab = activeBarTab === 'director';
         const isPreviewTab = activeBarTab === 'preview';
+        const isApiTab = activeBarTab === 'api';
         $bar.find('.gg-dir-bar-tab').each(function () {
             $(this).toggleClass('is-active', $(this).data('tab') === activeBarTab);
         });
-        $bar.find('#gg-dir-pane-director').toggle(!isPreviewTab);
+        $bar.find('#gg-dir-pane-director').toggle(isDirectorTab);
         $bar.find('#gg-dir-pane-preview').toggle(isPreviewTab);
+        $bar.find('#gg-dir-pane-api').toggle(isApiTab);
         $bar.find('#gg-dir-preview-refresh').toggle(isPreviewTab);
 
         $bar.find('.gg-dir-mode-btn').each(function () {

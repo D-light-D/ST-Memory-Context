@@ -107,7 +107,10 @@
         directorPositionMode: 'before_last_user', // 'before_last_user' | 'after_last_user' | 'custom'
         directorDepth: 1,              // 自定义注入深度
         directorRole: 'system',        // 'system' | 'user'
-        directorTemplate: '【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）'
+        directorTemplate: '【导演便签】\n{{content}}\n（仅用于引导本轮叙事走向，请自然融入剧情，勿在正文中提及此便签，勿提前写入记忆表格。）',
+        // ==================== ⚡ API 快切配置 ====================
+        apiQuickProfiles: [],          // 已保存的 SillyTavern API 快切配置列表（不含预设）
+        apiQuickActiveId: ''           // 最近切换激活的配置 ID
     };
 
     // ==================== API配置对象 ====================
@@ -2029,6 +2032,9 @@
                 if (globalConfig.directorDepth !== undefined) C.directorDepth = globalConfig.directorDepth;
                 if (globalConfig.directorRole !== undefined) C.directorRole = globalConfig.directorRole;
                 if (globalConfig.directorTemplate !== undefined) C.directorTemplate = globalConfig.directorTemplate;
+                // ⚡ API 快切全局配置
+                if (Array.isArray(globalConfig.apiQuickProfiles)) C.apiQuickProfiles = globalConfig.apiQuickProfiles;
+                if (typeof globalConfig.apiQuickActiveId === 'string') C.apiQuickActiveId = globalConfig.apiQuickActiveId;
 
                 if (globalApiConfig.summarySource !== undefined) API_CONFIG.summarySource = globalApiConfig.summarySource;
                 else API_CONFIG.summarySource = 'chat';
@@ -15016,6 +15022,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
 
         setTimeout(hideMemoryTags, 1000);
         window.Gaigai.StatusPreview?.init?.();
+        window.Gaigai.ApiSwitcher?.init?.();
         window.Gaigai.Director?.init?.();
         console.log('✅ 记忆表格 v' + V + ' 已就绪');
 
@@ -15162,6 +15169,7 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
 
                                                                 const directorManagerUrl = `${EXTENSION_PATH}/director_manager.js`;
                                                                 const statusPreviewUrl = `${EXTENSION_PATH}/status_preview.js`;
+                                                                const apiSwitcherUrl = `${EXTENSION_PATH}/api_switcher.js`;
                                                                 const loadDirectorAndNext = function () {
                                                                     $.getScript(directorManagerUrl)
                                                                         .done(function () {
@@ -15173,14 +15181,25 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                                                             loadPhoneAdapterAndInit();
                                                                         });
                                                                 };
+                                                                const loadApiSwitcherAndNext = function () {
+                                                                    $.getScript(apiSwitcherUrl)
+                                                                        .done(function () {
+                                                                            console.log('✅ [Loader] api_switcher.js 加载成功');
+                                                                            loadDirectorAndNext();
+                                                                        })
+                                                                        .fail(function () {
+                                                                            console.warn('⚠️ [Loader] api_switcher.js 加载失败（可选模块，继续初始化）');
+                                                                            loadDirectorAndNext();
+                                                                        });
+                                                                };
                                                                 $.getScript(statusPreviewUrl)
                                                                     .done(function () {
                                                                         console.log('✅ [Loader] status_preview.js 加载成功');
-                                                                        loadDirectorAndNext();
+                                                                        loadApiSwitcherAndNext();
                                                                     })
                                                                     .fail(function () {
                                                                         console.warn('⚠️ [Loader] status_preview.js 加载失败（可选模块，继续初始化）');
-                                                                        loadDirectorAndNext();
+                                                                        loadApiSwitcherAndNext();
                                                                     });
                                                             })
                                                             .fail(function (jqxhr, settings, exception) {
