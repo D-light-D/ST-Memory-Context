@@ -3373,7 +3373,8 @@ th.g-col-ops {
 .gg-dir-bar-tabs {
     display: flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 5px;
     padding-bottom: 5px;
     border-bottom: 1px dashed rgba(148, 163, 184, 0.28);
 }
@@ -3800,22 +3801,32 @@ th.g-col-ops {
     font-weight: 600;
 }
 
-/* 确认弹窗 */
+/* 确认弹窗（严格兼容手机端 visualViewport、safe-area 与防顶部裁切） */
 .gg-api-dialog-ov {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.55);
-    z-index: 10000010;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 14px;
-    box-sizing: border-box;
+    position: fixed !important;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100dvh;
+    background: rgba(0, 0, 0, 0.55) !important;
+    z-index: 10000010 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    padding: max(20px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) !important;
+    box-sizing: border-box !important;
 }
 
 .gg-api-dialog-box {
     width: 100%;
     max-width: 360px;
+    max-height: calc(100% - 16px);
+    margin: auto 0 !important;
+    display: flex;
+    flex-direction: column;
     border-radius: 12px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.35));
     background: var(--SmartThemeBlurTintColor, rgba(28, 30, 38, 0.94));
@@ -3824,6 +3835,7 @@ th.g-col-ops {
     -webkit-backdrop-filter: blur(16px) saturate(140%);
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
     overflow: hidden;
+    flex-shrink: 0;
     font-size: 12.5px;
 }
 
@@ -3833,6 +3845,7 @@ th.g-col-ops {
     justify-content: space-between;
     padding: 10px 14px;
     border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    flex-shrink: 0;
 }
 
 .gg-api-dialog-title {
@@ -3860,6 +3873,9 @@ th.g-col-ops {
     display: flex;
     flex-direction: column;
     gap: 9px;
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .gg-api-dialog-msg {
@@ -3905,6 +3921,7 @@ th.g-col-ops {
     gap: 8px;
     padding: 10px 14px;
     border-top: 1px solid rgba(148, 163, 184, 0.22);
+    flex-shrink: 0;
 }
 
 .gg-api-dialog-btn {

@@ -169,7 +169,10 @@
         } else if (snapshot.reverseProxy) {
             lines.push(`反代地址：${snapshot.reverseProxy}`);
         }
-        if (snapshot.secretId) lines.push(`密钥槽位：${snapshot.secretId}`);
+        if (snapshot.secretId) {
+            const shortSec = snapshot.secretId.length > 16 ? `${snapshot.secretId.slice(0, 12)}…` : snapshot.secretId;
+            lines.push(`密钥槽位：${shortSec}`);
+        }
         if (snapshot.mode === 'cc' && snapshot.promptPostProcessing) {
             lines.push(`后处理：${snapshot.promptPostProcessing}`);
         }
@@ -203,6 +206,12 @@
         refreshPanel();
 
         try {
+            // 0. 切到 custom 源前先预写 custom_url，避免 /api custom 用旧地址或空地址触发连接卡等 5 秒
+            if (profile.mode === 'cc' && profile.api === 'custom' && oai) {
+                oai.custom_url = profile.apiUrl || '';
+                if (typeof $ !== 'undefined') $('#custom_api_url_text').val(oai.custom_url);
+            }
+
             // 1. 切换 API 源
             if (profile.api) {
                 await runSlashCmd('api', profile.api);
@@ -213,10 +222,13 @@
                 await runSlashCmd('api-url', profile.apiUrl, { connect: 'false' });
             } else if (profile.mode === 'cc' && oai && profile.api === 'custom') {
                 oai.custom_url = '';
-                if (typeof $ !== 'undefined') $('#custom_api_url_text').val('');
+                if (typeof $ !== 'undefined') {
+                    const $customUrl = $('#custom_api_url_text');
+                    if ($customUrl.length) $customUrl.val('').trigger('input');
+                }
             }
 
-            // 3. 切换反代预设或原始反代字段（切回直连时清理残留反代）
+            // 3. 切换反代预设或原始反代字段（切回直连时清理残留反代并同步 DOM 状态）
             if (profile.mode === 'cc') {
                 if (profile.proxy) {
                     await runSlashCmd('proxy', profile.proxy);
@@ -224,9 +236,12 @@
                     oai.reverse_proxy = profile.reverseProxy || '';
                     oai.proxy_password = profile.proxyPassword || '';
                     if (typeof $ !== 'undefined') {
-                        $('#openai_proxy_preset').val('');
-                        $('#openai_reverse_proxy').val(oai.reverse_proxy);
-                        $('#openai_proxy_access_key').val(oai.proxy_password);
+                        const $proxyPreset = $('#openai_proxy_preset');
+                        const $revProxy = $('#openai_reverse_proxy');
+                        const $proxyPw = $('#openai_proxy_access_key');
+                        if ($proxyPreset.length) $proxyPreset.val('');
+                        if ($revProxy.length) $revProxy.val(oai.reverse_proxy).trigger('input');
+                        if ($proxyPw.length) $proxyPw.val(oai.proxy_password).trigger('input');
                     }
                 }
             }
@@ -379,11 +394,40 @@
                 </div>
             `);
 
+            // 📱 手机浏览器可视区域自适应定位（兼容软键盘弹起、地址栏伸缩、iOS/Android WebView）
+            const positionOverlay = () => {
+                const vv = window.visualViewport;
+                if (vv && vv.width > 0 && vv.height > 0) {
+                    $ov.css({
+                        top: `${Math.max(0, vv.offsetTop)}px`,
+                        left: `${Math.max(0, vv.offsetLeft)}px`,
+                        width: `${vv.width}px`,
+                        height: `${vv.height}px`,
+                        right: 'auto',
+                        bottom: 'auto'
+                    });
+                } else {
+                    $ov.css({
+                        top: '0px',
+                        left: '0px',
+                        width: '100vw',
+                        height: '100dvh',
+                        right: 'auto',
+                        bottom: 'auto'
+                    });
+                }
+            };
+
             let settled = false;
             const close = (result) => {
                 if (settled) return;
                 settled = true;
                 $(document).off('keydown.ggApiDialog');
+                $(window).off('resize.ggApiDialog');
+                if (window.visualViewport) {
+                    window.visualViewport.removeEventListener('resize', positionOverlay);
+                    window.visualViewport.removeEventListener('scroll', positionOverlay);
+                }
                 $ov.remove();
                 resolve(result);
             };
@@ -421,7 +465,20 @@
             });
 
             $('body').append($ov);
-            if (hasInput) {
+            positionOverlay();
+            $(window).on('resize.ggApiDialog', positionOverlay);
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener('resize', positionOverlay, { passive: true });
+                window.visualViewport.addEventListener('scroll', positionOverlay, { passive: true });
+            }
+
+            // 仅在桌面端自动聚焦输入框；手机端避免刚打开弹窗就强制弹软键盘顶飞弹窗
+            const ctx = getCtx();
+            const isMobileView = Boolean(
+                (ctx && typeof ctx.isMobile === 'function' && ctx.isMobile()) ||
+                (typeof window !== 'undefined' && window.innerWidth <= 768)
+            );
+            if (hasInput && !isMobileView) {
                 const $inp = $ov.find('#gg-api-dialog-input');
                 $inp.focus();
                 if ($inp[0] && typeof $inp[0].select === 'function') $inp[0].select();
