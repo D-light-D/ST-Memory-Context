@@ -2,7 +2,7 @@
 // ⚡ API 快切管理器 - API Quick Switcher for ST-Memory-Context
 // 读取并保存 SillyTavern 当前 API 连接设置（不含预设 Preset），
 // 支持新增（带确认）、删除（带确认）、覆盖（带确认）及一键切换。
-// 适配 SillyTavern 1.19.0 (06bde939f) SlashCommandParser + oai_settings。
+// 适配 SillyTavern 1.20.2 (ee4bd4fd7) SlashCommandParser + oai_settings + customProviders。
 // ========================================================================
 (function () {
     'use strict';
@@ -127,6 +127,9 @@
         let reverseProxy = '';
         let proxyPassword = '';
         let promptPostProcessing = '';
+        let customProviderId = '';
+        let additionalParameters;
+        let openrouterProviders;
 
         if (mode === 'cc') {
             proxy = (await runSlashCmd('proxy', '')) || '';
@@ -140,9 +143,27 @@
             } else if (oai && typeof oai.custom_prompt_post_processing === 'string') {
                 promptPostProcessing = oai.custom_prompt_post_processing || 'none';
             }
+            // ST 1.20.x：记录扩展注册的 Custom Provider ID
+            if (api.trim() === 'custom' && ctx && ctx.customProviders && typeof ctx.customProviders.active === 'function') {
+                try {
+                    customProviderId = String(ctx.customProviders.active() || '').trim();
+                } catch (e) { }
+            }
+            // ST 1.20.x：记录所有 Chat Completion 源的 Additional Parameters（JSON 或空串）
+            const addParams = await runSlashCmd('additional-parameters', '');
+            if (addParams !== null) {
+                additionalParameters = addParams.trim();
+            }
+            // ST 1.20.x：记录 OpenRouter 路由提供方选择
+            if (api.trim() === 'openrouter') {
+                const orProviders = await runSlashCmd('openrouter-providers', '');
+                if (orProviders !== null) {
+                    openrouterProviders = orProviders.trim();
+                }
+            }
         }
 
-        return {
+        const snapshot = {
             mode,
             api: api.trim(),
             apiUrl: apiUrl.trim(),
@@ -151,8 +172,16 @@
             reverseProxy: reverseProxy.trim(),
             proxyPassword,
             secretId: secretId.trim(),
-            promptPostProcessing: promptPostProcessing.trim()
+            promptPostProcessing: promptPostProcessing.trim(),
+            customProviderId
         };
+        if (typeof additionalParameters === 'string') {
+            snapshot.additionalParameters = additionalParameters;
+        }
+        if (typeof openrouterProviders === 'string') {
+            snapshot.openrouterProviders = openrouterProviders;
+        }
+        return snapshot;
     }
 
     function buildSuggestedName(snapshot) {
@@ -181,8 +210,17 @@
             const shortSec = snapshot.secretId.length > 16 ? `${snapshot.secretId.slice(0, 12)}…` : snapshot.secretId;
             lines.push(`密钥槽位：${shortSec}`);
         }
+        if (snapshot.mode === 'cc' && snapshot.customProviderId) {
+            lines.push(`扩展提供方：${snapshot.customProviderId}`);
+        }
         if (snapshot.mode === 'cc' && snapshot.promptPostProcessing) {
             lines.push(`后处理：${snapshot.promptPostProcessing}`);
+        }
+        if (snapshot.mode === 'cc' && snapshot.additionalParameters) {
+            lines.push('附加参数：已配置');
+        }
+        if (snapshot.mode === 'cc' && snapshot.api === 'openrouter' && snapshot.openrouterProviders && snapshot.openrouterProviders !== '[]') {
+            lines.push(`OR 路由：${snapshot.openrouterProviders}`);
         }
         if (snapshot.note && String(snapshot.note).trim()) {
             lines.push(`备注：${String(snapshot.note).trim()}`);
@@ -217,8 +255,15 @@
         refreshPanel();
 
         try {
-            // 0. 切到 custom 源前先预写 custom_url，避免 /api custom 用旧地址或空地址触发连接卡等 5 秒
-            if (profile.mode === 'cc' && profile.api === 'custom' && oai) {
+            const hasCustomProvidersApi = Boolean(ctx && ctx.customProviders && typeof ctx.customProviders.select === 'function');
+            const activeCustomProviderBefore = (hasCustomProvidersApi && typeof ctx.customProviders.active === 'function')
+                ? String(ctx.customProviders.active() || '').trim()
+                : '';
+            const targetCustomProvider = String(profile.customProviderId || '').trim();
+
+            // 0. 仅当当前未激活扩展 Custom Provider 且目标为手动 Custom 时，切到 custom 源前预写 custom_url，
+            //    避免 /api custom 用旧地址或空地址触发连接卡等 5 秒，同时避免污染旧扩展提供方的草稿
+            if (profile.mode === 'cc' && profile.api === 'custom' && oai && !activeCustomProviderBefore && !targetCustomProvider) {
                 oai.custom_url = profile.apiUrl || '';
                 if (typeof $ !== 'undefined') $('#custom_api_url_text').val(oai.custom_url);
             }
@@ -228,10 +273,32 @@
                 await runSlashCmd('api', profile.api);
             }
 
+            // 1.5 ST 1.20.x：处理扩展注册的 Custom Provider 切换或切回手动 Custom（null）
+            if (profile.mode === 'cc' && profile.api === 'custom' && hasCustomProvidersApi) {
+                const currentCustomProvider = (typeof ctx.customProviders.active === 'function')
+                    ? String(ctx.customProviders.active() || '').trim()
+                    : '';
+                if (targetCustomProvider) {
+                    if (currentCustomProvider !== targetCustomProvider) {
+                        try {
+                            await ctx.customProviders.select(targetCustomProvider);
+                        } catch (e) {
+                            console.warn(`⚠️ [ApiSwitcher] 切换扩展 Custom Provider「${targetCustomProvider}」失败，已回退手动字段:`, e);
+                        }
+                    }
+                } else if (currentCustomProvider) {
+                    try {
+                        await ctx.customProviders.select(null);
+                    } catch (e) {
+                        console.warn('⚠️ [ApiSwitcher] 退出扩展 Custom Provider 失败:', e);
+                    }
+                }
+            }
+
             // 2. 切换自定义/服务器接口地址
             if (profile.apiUrl) {
                 await runSlashCmd('api-url', profile.apiUrl, { connect: 'false' });
-            } else if (profile.mode === 'cc' && oai && profile.api === 'custom') {
+            } else if (profile.mode === 'cc' && oai && profile.api === 'custom' && !targetCustomProvider) {
                 oai.custom_url = '';
                 if (typeof $ !== 'undefined') {
                     const $customUrl = $('#custom_api_url_text');
@@ -267,9 +334,28 @@
                 await runSlashCmd('model', profile.model);
             }
 
-            // 6. 恢复提示词后处理模式（仅 Chat Completion）
-            if (profile.mode === 'cc' && profile.promptPostProcessing) {
-                await runSlashCmd('prompt-post-processing', profile.promptPostProcessing);
+            // 5.5 ST 1.20.x：恢复 OpenRouter 路由提供方选择
+            if (profile.mode === 'cc' && profile.api === 'openrouter' && typeof profile.openrouterProviders === 'string' && profile.openrouterProviders) {
+                await runSlashCmd('openrouter-providers', profile.openrouterProviders);
+            }
+
+            // 6. 恢复提示词后处理模式（仅 Chat Completion；ST 1.20.2 支持空值/none 清理）
+            if (profile.mode === 'cc' && typeof profile.promptPostProcessing === 'string') {
+                const pppVal = profile.promptPostProcessing.trim();
+                if (pppVal && pppVal !== 'none') {
+                    await runSlashCmd('prompt-post-processing', pppVal);
+                } else if (pppVal === 'none' || profile.promptPostProcessing === '') {
+                    await runSlashCmd('prompt-post-processing', 'none', { force: 'true' });
+                }
+            }
+
+            // 7. ST 1.20.x：恢复或清空当前 Chat Completion 源的 Additional Parameters
+            if (profile.mode === 'cc' && typeof profile.additionalParameters === 'string') {
+                if (profile.additionalParameters) {
+                    await runSlashCmd('additional-parameters', profile.additionalParameters);
+                } else {
+                    await runSlashCmd('additional-parameters', '', { force: 'true' });
+                }
             }
 
             if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
@@ -322,6 +408,9 @@
             proxyPassword: String(snapshot.proxyPassword || ''),
             secretId: String(snapshot.secretId || ''),
             promptPostProcessing: String(snapshot.promptPostProcessing || ''),
+            customProviderId: String(snapshot.customProviderId || ''),
+            ...(typeof snapshot.additionalParameters === 'string' ? { additionalParameters: snapshot.additionalParameters } : {}),
+            ...(typeof snapshot.openrouterProviders === 'string' ? { openrouterProviders: snapshot.openrouterProviders } : {}),
             createdAt: now,
             updatedAt: now
         };
@@ -379,8 +468,19 @@
             proxyPassword: String(snapshot.proxyPassword || ''),
             secretId: String(snapshot.secretId || ''),
             promptPostProcessing: String(snapshot.promptPostProcessing || ''),
+            customProviderId: String(snapshot.customProviderId || ''),
             updatedAt: Date.now()
         };
+        if (updated.mode === 'cc' && typeof snapshot.additionalParameters === 'string') {
+            updated.additionalParameters = snapshot.additionalParameters;
+        } else {
+            delete updated.additionalParameters;
+        }
+        if (updated.mode === 'cc' && updated.api === 'openrouter' && typeof snapshot.openrouterProviders === 'string') {
+            updated.openrouterProviders = snapshot.openrouterProviders;
+        } else {
+            delete updated.openrouterProviders;
+        }
 
         profiles[idx] = updated;
         saveGlobalConfig(true);

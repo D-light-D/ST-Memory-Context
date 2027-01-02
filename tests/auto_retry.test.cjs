@@ -338,3 +338,30 @@ test('manual stop (GENERATION_STOPPED), cancelPendingRetry, quiet gen, and chat 
     assert.equal(app.AutoRetry.getRuntimeState().hasPendingRetry, false);
     assert.equal(ctx._generateCalls.length, 0, 'cancelled retry must not call generate');
 });
+
+test('ST 1.20.2 (ee4bd4fd7) compatibility: skips triggering retry when ctx.isGenerating() is already true', () => {
+    const chat = [
+        { is_user: false, mes: '开场白' },
+        { is_user: true, mes: '玩家行动' }
+    ];
+    const ctx = createEventContext(chat);
+    let generating = false;
+    ctx.isGenerating = () => generating;
+
+    const { app, timers } = createRuntime(ctx);
+    app.AutoRetry.init();
+
+    // Trigger a short reply -> schedules retry #1
+    ctx.eventSource.emit('GENERATION_STARTED', 'normal', {}, false);
+    chat.push({ is_user: false, mes: '短' });
+    ctx.eventSource.emit('CHARACTER_MESSAGE_RENDERED', 2, 'normal');
+    ctx.eventSource.emit('GENERATION_ENDED');
+    timers.flushAllTimeouts();
+    assert.equal(app.AutoRetry.getRuntimeState().hasPendingRetry, true);
+
+    // Another generation / tool continuation begins before the retry timer fires
+    generating = true;
+    timers.flushAllTimeouts();
+    assert.equal(ctx._generateCalls.length, 0, 'must NOT trigger overlapping regenerate when ctx.isGenerating() is true');
+    assert.equal(app.AutoRetry.getRuntimeState().attemptCount, 0);
+});

@@ -338,3 +338,134 @@ test('cloud sync updates ST ctx.extensionSettings (preventing saveSettings clobb
     assert.equal(desktopRt.app.ApiSwitcher.getProfiles().length, 1, 'global API profiles must remain identical across every character card and chat');
     assert.equal(desktopRt.app.ApiSwitcher.getProfiles()[0].name, '手机端API-重命名');
 });
+
+test('ST 1.20.2 (ee4bd4fd7) compatibility: customProviders select/detach, additional-parameters save/clear, openrouter-providers, and empty prompt-post-processing', async () => {
+    const ctx = createStApiContext();
+    ctx._state.api = 'custom';
+    ctx._state.apiUrl = 'https://ext-provider.example/v1';
+    ctx._state.model = 'ext-model-1';
+    ctx._state.proxy = '';
+    ctx._state.ppp = 'none';
+    ctx._oai.reverse_proxy = '';
+    ctx._oai.proxy_password = '';
+    ctx._oai.custom_url = 'https://ext-provider.example/v1';
+
+    let activeProviderId = 'third-party/my-ext:my-provider';
+    const providerSelectLog = [];
+    let additionalParamsValue = JSON.stringify({ include_body: 'reasoning_effort: high', exclude_body: '', include_headers: '' });
+    let openrouterProvidersValue = '["Anthropic","DeepInfra"]';
+
+    ctx.customProviders = {
+        active: () => (ctx._state.api === 'custom' ? activeProviderId : null),
+        select: async (id) => {
+            // 验证切换到手动 custom 前绝未提前污染旧扩展提供方的 custom_url 草稿！
+            providerSelectLog.push({ id, customUrlAtSelect: ctx._oai.custom_url });
+            activeProviderId = id;
+        }
+    };
+    ctx.SlashCommandParser.commands['additional-parameters'] = {
+        callback: async (args, value) => {
+            const v = String(value || '').trim();
+            ctx._callLog.push({ name: 'additional-parameters', args, value: v });
+            if (v) {
+                additionalParamsValue = v;
+            } else if (String(args && args.force) === 'true') {
+                additionalParamsValue = '';
+            }
+            return additionalParamsValue;
+        }
+    };
+    ctx.SlashCommandParser.commands['openrouter-providers'] = {
+        callback: async (args, value) => {
+            const v = String(value || '').trim();
+            ctx._callLog.push({ name: 'openrouter-providers', args, value: v });
+            if (v) openrouterProvidersValue = v;
+            return openrouterProvidersValue;
+        }
+    };
+    ctx.SlashCommandParser.commands['prompt-post-processing'] = {
+        callback: async (args, value) => {
+            const v = String(value || '').trim();
+            ctx._callLog.push({ name: 'prompt-post-processing', args, value: v });
+            if (!v && String(args && args.force) !== 'true') {
+                return ctx._state.ppp || 'none';
+            }
+            ctx._state.ppp = v === 'none' ? '' : v;
+            return ctx._state.ppp;
+        }
+    };
+
+    const { app } = createRuntime(ctx);
+    app.ApiSwitcher.init();
+
+    // 1. 捕获扩展 Custom Provider 配置（含 customProviderId 与 additionalParameters）
+    const snapExt = await app.ApiSwitcher.captureCurrentApiSettings();
+    assert.equal(snapExt.customProviderId, 'third-party/my-ext:my-provider');
+    assert.equal(snapExt.additionalParameters, additionalParamsValue);
+    assert.equal('openrouterProviders' in snapExt, false, 'non-openrouter profile must NOT capture openrouterProviders');
+    const profExt = app.ApiSwitcher.createProfileFromSnapshot('扩展提供方', snapExt).profile;
+
+    // 2. 创建手动 Custom 配置（无 customProviderId、空 additionalParameters、空 promptPostProcessing）
+    const profManual = app.ApiSwitcher.createProfileFromSnapshot('手动中转', {
+        mode: 'cc',
+        api: 'custom',
+        apiUrl: 'https://manual-relay.test/v1',
+        model: 'gpt-6.1',
+        proxy: '',
+        reverseProxy: '',
+        proxyPassword: '',
+        secretId: 'sec-manual',
+        promptPostProcessing: '',
+        customProviderId: '',
+        additionalParameters: ''
+    }).profile;
+
+    // 3. 创建 OpenRouter 配置（含 openrouterProviders 与 additionalParameters）
+    const profOR = app.ApiSwitcher.createProfileFromSnapshot('OpenRouter主力', {
+        mode: 'cc',
+        api: 'openrouter',
+        apiUrl: '',
+        model: 'anthropic/claude-sonnet-5.5',
+        proxy: '',
+        reverseProxy: '',
+        proxyPassword: '',
+        secretId: 'sec-or',
+        promptPostProcessing: 'strict',
+        customProviderId: '',
+        additionalParameters: JSON.stringify({ include_body: 'max_tokens: 4096', exclude_body: '', include_headers: '' }),
+        openrouterProviders: '["Anthropic"]'
+    }).profile;
+
+    // 4. 从扩展 Custom Provider 切到手动 Custom：必须先 select(null) 而不污染旧 URL，并清空 additional-parameters
+    ctx._callLog.length = 0;
+    const resManual = await app.ApiSwitcher.applyProfile(profManual.id);
+    assert.equal(resManual.ok, true);
+    assert.equal(activeProviderId, null, 'must detach active custom provider when switching to manual custom');
+    assert.equal(providerSelectLog.length, 1);
+    assert.equal(providerSelectLog[0].id, null);
+    assert.equal(providerSelectLog[0].customUrlAtSelect, 'https://ext-provider.example/v1', 'must NOT overwrite custom_url before detaching old custom provider');
+    assert.equal(ctx._state.apiUrl, 'https://manual-relay.test/v1');
+    assert.equal(additionalParamsValue, '', 'empty additionalParameters must clear previous additional parameters with force=true');
+    assert.equal(ctx._state.ppp, '', 'empty promptPostProcessing must clear previous setting');
+
+    // 5. 切到 OpenRouter：应恢复 openrouter-providers 与 additional-parameters
+    ctx._callLog.length = 0;
+    const resOR = await app.ApiSwitcher.applyProfile(profOR.id);
+    assert.equal(resOR.ok, true);
+    assert.equal(openrouterProvidersValue, '["Anthropic"]');
+    assert.equal(JSON.parse(additionalParamsValue).include_body, 'max_tokens: 4096');
+    assert.equal(ctx._state.ppp, 'strict');
+
+    // 6. 切回扩展 Custom Provider：应重新选中 customProviderId 并恢复其 additionalParameters 和空后处理
+    ctx._callLog.length = 0;
+    const resExt = await app.ApiSwitcher.applyProfile(profExt.id);
+    assert.equal(resExt.ok, true);
+    assert.equal(activeProviderId, 'third-party/my-ext:my-provider');
+    assert.equal(JSON.parse(additionalParamsValue).include_body, 'reasoning_effort: high');
+    assert.equal(ctx._state.ppp, '');
+
+    // 7. 用非 OpenRouter 快照覆盖 OpenRouter 配置时，应清理旧的 openrouterProviders 字段
+    const overwritten = app.ApiSwitcher.overwriteProfileWithSnapshot(profOR.id, snapExt);
+    assert.equal(overwritten.ok, true);
+    assert.equal('openrouterProviders' in overwritten.profile, false, 'overwriting with non-openrouter snapshot must remove stale openrouterProviders');
+});

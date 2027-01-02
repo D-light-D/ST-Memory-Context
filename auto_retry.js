@@ -6,7 +6,7 @@
 //   3. 覆盖重生成（regenerate），兼容导演便签单轮模式与记忆回滚
 //   4. 可配置重试次数（默认 2 次）、重试延迟（默认 2s）、过短字数阈值（默认 50 字）
 //   5. 倒计时悬浮提示弹窗（支持「立即重试」「取消重试」）
-// 适配 SillyTavern 1.19.0 (06bde939f)
+// 适配 SillyTavern 1.20.2 (ee4bd4fd7)
 // ========================================================================
 (function () {
     'use strict';
@@ -345,6 +345,15 @@
         if (!ctx) {
             attemptCount = 0;
             hideToast();
+            return;
+        }
+
+        // ST 1.20.2 getContext().isGenerating()：若已有生成/工具调用正在进行，避免并发重复触发重生成
+        if (typeof ctx.isGenerating === 'function' && ctx.isGenerating()) {
+            attemptCount = 0;
+            nextGenIsAutoRetry = false;
+            hideToast();
+            refreshPanel();
             return;
         }
 

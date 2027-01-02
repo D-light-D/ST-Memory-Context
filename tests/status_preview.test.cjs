@@ -337,3 +337,135 @@ test('ST 1.19.0 (06bde939f) compatibility: #world_info numeric indices, persona_
     assert.ok(titles.has('人设世界书条目'));
     assert.ok(titles.has('角色附加书条目'));
 });
+
+test('ST 1.20.2 (ee4bd4fd7) compatibility: array characterFilter (oneOf/required/excluded + persona), PERSONA_CHANGED event & DOM fallback, intermediate exclude format, and group tags', async () => {
+    const listeners = new Map();
+    const ctx = createChatContext({
+        tagMap: { 'alice.png': ['tag_fantasy', 'tag_magic'] },
+        powerUserSettings: {
+            personas: { 'hero.png': '旅人', 'villain.png': '反派' },
+            persona_descriptions: {
+                'hero.png': { lorebook: 'HeroPersonaBook' },
+                'villain.png': { lorebook: 'VillainPersonaBook' }
+            }
+        },
+        eventTypes: {
+            PERSONA_CHANGED: 'persona_changed',
+            PERSONA_UPDATED: 'persona_updated',
+            PERSONA_LOCK_CHANGED: 'persona_lock_changed',
+            WORLDINFO_ENTRIES_LOADED: 'worldinfo_entries_loaded',
+            WORLD_INFO_ACTIVATED: 'world_info_activated',
+            WORLDINFO_UPDATED: 'worldinfo_updated',
+            WORLDINFO_SETTINGS_UPDATED: 'worldinfo_settings_updated'
+        },
+        eventSource: {
+            on(ev, fn) {
+                if (!listeners.has(ev)) listeners.set(ev, []);
+                listeners.get(ev).push(fn);
+            },
+            emit(ev, ...args) {
+                for (const fn of (listeners.get(ev) || [])) fn(...args);
+            }
+        },
+        loadWorldInfo: async (name) => {
+            if (name === 'ST120Book') {
+                return {
+                    entries: {
+                        0: {
+                            uid: 1,
+                            comment: '角色+标签+人设三态通过',
+                            constant: true,
+                            characterFilter: [
+                                { type: 'character', name: 'alice', state: 'oneOf' },
+                                { type: 'character', name: 'bob', state: 'oneOf' },
+                                { type: 'tag', name: 'tag_fantasy', state: 'required' },
+                                { type: 'persona', name: 'hero.png', state: 'required' }
+                            ],
+                            content: '命中内容'
+                        },
+                        1: {
+                            uid: 2,
+                            comment: '被excluded排除的条目',
+                            constant: true,
+                            characterFilter: [
+                                { type: 'character', name: 'alice', state: 'oneOf' },
+                                { type: 'persona', name: 'hero.png', state: 'excluded' }
+                            ],
+                            content: '应被 excluded 排除'
+                        },
+                        2: {
+                            uid: 3,
+                            comment: '缺少required标签的条目',
+                            constant: true,
+                            characterFilter: [
+                                { type: 'character', name: 'alice', state: 'oneOf' },
+                                { type: 'tag', name: 'tag_scifi', state: 'required' }
+                            ],
+                            content: '应被 required 排除'
+                        },
+                        3: {
+                            uid: 4,
+                            comment: '人设不匹配条目',
+                            constant: true,
+                            characterFilter: [
+                                { type: 'persona', name: 'villain.png', state: 'oneOf' }
+                            ],
+                            content: '仅 villain.png 触发'
+                        },
+                        4: {
+                            uid: 5,
+                            comment: '中间态exclude布尔兼容',
+                            constant: true,
+                            characterFilter: [
+                                { type: 'character', name: 'alice', exclude: true }
+                            ],
+                            content: '应被 exclude:true 排除'
+                        },
+                        5: {
+                            uid: 6,
+                            comment: '旧格式names与tags同时存在保持AND',
+                            constant: true,
+                            characterFilter: { isExclude: false, names: ['alice'], tags: ['tag_missing'] },
+                            content: '缺少 tag_missing 不应激活'
+                        }
+                    }
+                };
+            }
+            if (name === 'HeroPersonaBook') {
+                return { entries: { 0: { uid: 20, comment: '勇者人设书条目', constant: true, content: '勇者设定' } } };
+            }
+            if (name === 'VillainPersonaBook') {
+                return { entries: { 0: { uid: 21, comment: '反派人设书条目', constant: true, content: '反派设定' } } };
+            }
+            return { entries: {} };
+        }
+    });
+
+    const { app } = createRuntime(ctx, { selected_world_info: ['ST120Book'] });
+    app.m.load();
+    app.StatusPreview.init();
+
+    // 初始通过 powerUserSettings.personas 唯一匹配 name1='旅人' 识别出 hero.png（即使 getContext() 未暴露 user_avatar）
+    assert.equal(app.StatusPreview.getActivePersonaAvatar(ctx), 'hero.png');
+
+    const predHero = await app.StatusPreview.computePrediction({ draftUserText: '' });
+    const heroTitles = new Set(predHero.predictedEntries.map(e => e.title));
+    assert.ok(heroTitles.has('角色+标签+人设三态通过'), 'matching oneOf+required character/tag/persona should activate');
+    assert.equal(heroTitles.has('被excluded排除的条目'), false, 'excluded persona item must filter out entry');
+    assert.equal(heroTitles.has('缺少required标签的条目'), false, 'unmatched required tag must filter out entry');
+    assert.equal(heroTitles.has('人设不匹配条目'), false, 'unmatched oneOf persona must filter out entry');
+    assert.equal(heroTitles.has('中间态exclude布尔兼容'), false, 'intermediate exclude:true format must exclude');
+    assert.equal(heroTitles.has('旧格式names与tags同时存在保持AND'), false, 'legacy names+tags include must require tags too');
+    assert.ok(heroTitles.has('勇者人设书条目'), 'persona lorebook should resolve via active persona');
+
+    // 触发 ST 1.20.2 PERSONA_CHANGED 切换到 villain.png -> 预测结果随之切换
+    ctx.eventSource.emit('persona_changed', 'villain.png');
+    assert.equal(app.StatusPreview.getActivePersonaAvatar(ctx), 'villain.png');
+
+    const predVillain = await app.StatusPreview.computePrediction({ draftUserText: '' });
+    const villainTitles = new Set(predVillain.predictedEntries.map(e => e.title));
+    assert.equal(villainTitles.has('角色+标签+人设三态通过'), false, 'required hero.png must fail after switching to villain.png');
+    assert.ok(villainTitles.has('被excluded排除的条目'), 'excluded hero.png must pass after switching to villain.png');
+    assert.ok(villainTitles.has('人设不匹配条目'), 'oneOf villain.png must pass after switching to villain.png');
+    assert.ok(villainTitles.has('反派人设书条目'), 'villain persona lorebook should activate after PERSONA_CHANGED');
+});

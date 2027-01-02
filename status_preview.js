@@ -22,6 +22,7 @@
     // 内存缓存：按世界书名保存原始条目数据（编译结合当前实时全局设置，避免改设置后缓存过期）
     const bookRawCache = new Map(); // bookName -> { ts, rawEntries }
     let loadedLoreSnapshot = null; // 最近一次 WORLDINFO_ENTRIES_LOADED 捕获的真实启用书与条目
+    let currentUserAvatar = '';    // 最近一次 PERSONA_CHANGED 捕获的当前人设头像 ID（ST 1.20.x getContext 未暴露 user_avatar）
     let lastActivatedEntries = []; // 上轮 WORLD_INFO_ACTIVATED 实测条目
     let lastSentSnapshot = null;   // 上轮已发送实测统计缓存
     let lastPrediction = null;     // 最近一次预测结果缓存
@@ -479,13 +480,14 @@
             loadedLoreSnapshot.buckets.chat.forEach(b => addBook(b, '当前聊天'));
         }
 
-        // 4. Persona 绑定的世界书（ST 1.19.0 world-info.js:4565 使用 power_user.persona_description_lorebook）
+        // 4. Persona 绑定的世界书（ST 1.20.2 world-info.js 使用 power_user.persona_description_lorebook）
         try {
             const pSettings = ctx && ctx.powerUserSettings;
+            const activePersona = getActivePersonaAvatar(ctx);
             const personaLore = (pSettings && pSettings.persona_description_lorebook)
-                || (ctx && ctx.user_avatar && pSettings && pSettings.persona_descriptions
-                    && pSettings.persona_descriptions[ctx.user_avatar]
-                    && pSettings.persona_descriptions[ctx.user_avatar].lorebook);
+                || (activePersona && pSettings && pSettings.persona_descriptions
+                    && pSettings.persona_descriptions[activePersona]
+                    && pSettings.persona_descriptions[activePersona].lorebook);
             if (personaLore) addBook(personaLore, '人设');
             else if (loadedLoreSnapshot && loadedLoreSnapshot.buckets.persona.length > 0) {
                 loadedLoreSnapshot.buckets.persona.forEach(b => addBook(b, '人设'));
@@ -499,33 +501,130 @@
         }));
     }
 
-    function passesCharacterFilter(entry, ctx) {
-        const cf = entry && entry.characterFilter;
-        if (!cf || typeof cf !== 'object') return true;
+    /**
+     * 获取当前启用的人设头像 ID（兼容 ST 1.20.2：getContext() 未直接暴露 user_avatar）
+     */
+    function getActivePersonaAvatar(ctx) {
+        if (ctx && typeof ctx.user_avatar === 'string' && ctx.user_avatar.trim()) {
+            return ctx.user_avatar.trim();
+        }
+        if (typeof window !== 'undefined' && typeof window.user_avatar === 'string' && window.user_avatar.trim()) {
+            return window.user_avatar.trim();
+        }
+        if (currentUserAvatar) {
+            return currentUserAvatar;
+        }
+        if (typeof $ !== 'undefined') {
+            try {
+                const $selected = $('#user_avatar_block .avatar-container.selected');
+                if ($selected && $selected.length > 0) {
+                    const attr = String($selected.attr('data-avatar-id') || '').trim();
+                    if (attr) return attr;
+                }
+            } catch (e) { }
+        }
+        if (ctx && ctx.chatMetadata && typeof ctx.chatMetadata.persona === 'string' && ctx.chatMetadata.persona.trim()) {
+            return ctx.chatMetadata.persona.trim();
+        }
+        const pSettings = ctx && ctx.powerUserSettings;
+        if (pSettings && typeof pSettings === 'object') {
+            if (ctx && ctx.name1 && pSettings.personas && typeof pSettings.personas === 'object') {
+                const matches = Object.entries(pSettings.personas)
+                    .filter(([, name]) => String(name || '') === String(ctx.name1))
+                    .map(([avatarId]) => avatarId);
+                if (matches.length === 1 && matches[0]) {
+                    return matches[0];
+                }
+            }
+            if (typeof pSettings.default_persona === 'string' && pSettings.default_persona.trim()) {
+                return pSettings.default_persona.trim();
+            }
+        }
+        return '';
+    }
+
+    /**
+     * 将新旧格式的 World Info characterFilter 统一规范化为 ST 1.20.2 的数组模型：
+     * [{ type: 'character' | 'tag' | 'persona', name: string, state: 'oneOf' | 'required' | 'excluded' }]
+     * 与 SillyTavern public/scripts/world-info-character-filter.js 保持一致。
+     */
+    function normalizeCharacterFilter(cf) {
+        if (!cf || typeof cf !== 'object') return [];
+        const validStates = new Set(['oneOf', 'required', 'excluded']);
+
+        if (Array.isArray(cf)) {
+            const out = [];
+            for (const item of cf) {
+                if (!item || typeof item !== 'object') continue;
+                const type = String(item.type || '');
+                const name = String(item.name || '');
+                if (!type || !name) continue;
+                const state = validStates.has(item.state)
+                    ? item.state
+                    : (item.exclude ? 'excluded' : 'oneOf');
+                out.push({ type, name, state });
+            }
+            return out;
+        }
+
+        // Legacy ST <= 1.19 对象格式：{ isExclude, names, tags }
         const names = Array.isArray(cf.names) ? cf.names.filter(Boolean) : [];
         const tags = Array.isArray(cf.tags) ? cf.tags.filter(Boolean) : [];
-        if (names.length === 0 && tags.length === 0) return true;
+        if (names.length === 0 && tags.length === 0) return [];
+
+        const out = [];
+        if (cf.isExclude) {
+            for (const name of names) out.push({ type: 'character', name: String(name), state: 'excluded' });
+            for (const tag of tags) out.push({ type: 'tag', name: String(tag), state: 'excluded' });
+        } else if (names.length > 0 && tags.length > 0) {
+            // 与 ST 1.20.2 migrateCharacterFilter 一致：同时设置 names 和 tags 时保持组间 AND 关系
+            for (const name of names) out.push({ type: 'character', name: String(name), state: 'oneOf' });
+            for (const tag of tags) out.push({ type: 'tag', name: String(tag), state: 'required' });
+        } else {
+            for (const name of names) out.push({ type: 'character', name: String(name), state: 'oneOf' });
+            for (const tag of tags) out.push({ type: 'tag', name: String(tag), state: 'oneOf' });
+        }
+        return out;
+    }
+
+    function passesCharacterFilter(entry, ctx) {
+        const items = normalizeCharacterFilter(entry && entry.characterFilter);
+        if (items.length === 0) return true;
 
         const charObj = ctx && Array.isArray(ctx.characters) ? ctx.characters[ctx.characterId] : null;
         const charAvatar = charObj ? String(charObj.avatar || '') : '';
         const charFileNoExt = charAvatar.replace(/\.[^.]+$/, '');
         const charName = charObj ? String(charObj.name || '') : String((ctx && ctx.name2) || '');
 
-        if (names.length > 0) {
-            const nameIncluded = names.includes(charAvatar) || names.includes(charFileNoExt) || names.includes(charName);
-            const filtered = cf.isExclude ? nameIncluded : !nameIncluded;
-            if (filtered) return false;
-        }
+        const tagKey = charAvatar || (ctx && ctx.groupId ? String(ctx.groupId) : '');
+        const rawTags = (ctx && ctx.tagMap && tagKey) ? ctx.tagMap[tagKey] : null;
+        const charTags = Array.isArray(rawTags) ? rawTags : [];
+        const activePersona = getActivePersonaAvatar(ctx);
 
-        if (tags.length > 0 && ctx && ctx.tagMap && charAvatar) {
-            const charTags = ctx.tagMap[charAvatar];
-            if (Array.isArray(charTags)) {
-                const tagIncluded = charTags.some(t => tags.includes(t));
-                const filtered = cf.isExclude ? tagIncluded : !tagIncluded;
-                if (filtered) return false;
+        const matchesItem = (item) => {
+            switch (item.type) {
+                case 'character':
+                    return Boolean(
+                        (charFileNoExt && item.name === charFileNoExt) ||
+                        (charAvatar && item.name === charAvatar) ||
+                        (charName && item.name === charName)
+                    );
+                case 'tag':
+                    return charTags.includes(item.name);
+                case 'persona':
+                    return Boolean(activePersona) && item.name === activePersona;
+                default:
+                    return false;
             }
-        }
+        };
 
+        const excludedItems = items.filter(item => item.state === 'excluded');
+        const requiredItems = items.filter(item => item.state === 'required');
+        const oneOfItems = items.filter(item => item.state === 'oneOf');
+
+        if (excludedItems.some(matchesItem)) return false;
+        if (!requiredItems.every(matchesItem)) return false;
+        if (oneOfItems.length > 0 && !oneOfItems.some(matchesItem)) return false;
         return true;
     }
 
@@ -1200,6 +1299,24 @@
                 invalidateBookCache();
             });
         }
+        if (et.PERSONA_CHANGED) {
+            es.on(et.PERSONA_CHANGED, (avatarId) => {
+                if (typeof avatarId === 'string') {
+                    currentUserAvatar = avatarId.trim();
+                }
+                notifyUIUpdated();
+            });
+        }
+        if (et.PERSONA_UPDATED) {
+            es.on(et.PERSONA_UPDATED, () => {
+                notifyUIUpdated();
+            });
+        }
+        if (et.PERSONA_LOCK_CHANGED) {
+            es.on(et.PERSONA_LOCK_CHANGED, () => {
+                notifyUIUpdated();
+            });
+        }
 
         eventsBound = true;
         console.log('✅ [StatusPreview] 世界书与上下文监控事件已绑定');
@@ -1218,6 +1335,7 @@
         formatDeltaTokens,
         getWorldInfoScanSettings,
         getActiveWorldbooks,
+        getActivePersonaAvatar,
         getLastSentSnapshot,
         getLastPrediction: () => lastPrediction,
         computePrediction,

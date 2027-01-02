@@ -14806,12 +14806,21 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                                 return false;
                             })();
 
+                            const isNonTextGenerateEndpoint = (
+                                url.includes('/api/sd/') ||
+                                url.includes('/api/tts/') ||
+                                url.includes('/api/images/') ||
+                                url.includes('/api/azure/generate') ||
+                                url.includes('/image/generate') ||
+                                /\/generate-(?:image|voice|video|native-tts)\b/i.test(url)
+                            );
                             const isTextGeneration = (
                                 !isPhoneInternalApiRequest &&
                                 !url.includes('xiaomimimo.com') &&
+                                !isNonTextGenerateEndpoint &&
                                 (url.includes('/api/backends/chat-completions/generate') ||
                                     url.includes('/v1/chat/completions') ||
-                                    (url.includes('/generate') && !url.includes('/api/sd/') && !url.includes('/api/tts/') && !url.includes('/api/images/')))
+                                    url.includes('/generate'))
                             );
 
                             if (!C || !C.masterSwitch || !isTextGeneration || window.isSummarizing || !args[1] || typeof args[1].body !== 'string') {
@@ -14957,12 +14966,21 @@ updateRow(1, 0, {4: "王五销毁了图纸..."})
                             }
 
                             // 检查是否是文本生成请求，严格排除画图(sd)、语音(tts)等无关请求
+                            const isNonTextGenerateEndpoint = (
+                                url.includes('/api/sd/') ||
+                                url.includes('/api/tts/') ||
+                                url.includes('/api/images/') ||
+                                url.includes('/api/azure/generate') ||
+                                url.includes('/image/generate') ||
+                                /\/generate-(?:image|voice|video|native-tts)\b/i.test(url)
+                            );
                             const isTextGeneration = (
                                 !isPhoneInternalApiRequest &&
                                 !url.includes('xiaomimimo.com') &&
+                                !isNonTextGenerateEndpoint &&
                                 (url.includes('/api/backends/chat-completions/generate') ||
                                     url.includes('/v1/chat/completions') ||
-                                    (url.includes('/generate') && !url.includes('/api/sd/') && !url.includes('/api/tts/') && !url.includes('/api/images/')))
+                                    url.includes('/generate'))
                             );
 
                             if (isTextGeneration && !window.isSummarizing) {
